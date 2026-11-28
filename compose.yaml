@@ -19,7 +19,7 @@ services:
     restart: unless-stopped
     # The entrypoint rejects a weak admin password. Then it calls the image entrypoint.
     entrypoint: ["sh", "/provision/postgres-entrypoint.sh"]
-    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-250}"]
+    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-300}"]
     # The image entrypoint changes the owner of the data folder and starts PostgreSQL
     # as the postgres user.
     cap_add:
@@ -97,6 +97,9 @@ services:
     restart: "no"
     entrypoint: ["sh", "/provision/valkey.sh"]
     env_file: *provision-env-file
+    # The list of services that can run EVAL and EVALSHA on their own keys. See docs/compose.md.
+    environment:
+      VALKEY_SCRIPTING_SERVICES: ${VALKEY_SCRIPTING_SERVICES:-}
     volumes:
       - ./provision:/provision:ro
     depends_on:
@@ -438,14 +441,113 @@ services:
     networks:
       - services
 
+  email:
+    <<: *hardened
+    image: ghcr.io/techorionai/constellation-email:0.1.0
+    restart: unless-stopped
+    read_only: true
+    depends_on:
+      provision-postgres:
+        condition: service_completed_successfully
+      provision-valkey:
+        condition: service_completed_successfully
+      otel-collector:
+        condition: service_started
+      identity:
+        condition: service_healthy
+      events:
+        condition: service_healthy
+    environment:
+      EMAIL_DATABASE__URL: postgres://email:${EMAIL_DB_PASSWORD_URLENCODED:?Set EMAIL_DB_PASSWORD_URLENCODED}@postgres:5432/email?sslmode=disable
+      EMAIL_DATABASE__NAME: email
+      # The pool rule is MaxConns = 10 + EMAIL_WORKER__CONCURRENCY. The default concurrency is 4.
+      EMAIL_DATABASE__MAX_CONNS: "14"  # 10 + 4 workers
+      EMAIL_VALKEY__ADDRESS: valkey:6379
+      EMAIL_VALKEY__USERNAME: email
+      EMAIL_VALKEY__PASSWORD: ${EMAIL_VALKEY_PASSWORD:?Set EMAIL_VALKEY_PASSWORD in the env file}
+      EMAIL_VALKEY__KEY_PREFIX: email
+      # The service client of the email service. The private key is the Compose secret
+      # email_client_key. The key ID and the key path are not secrets.
+      EMAIL_CLIENT__ID: email
+      EMAIL_CLIENT__KEY_ID: ${EMAIL_CLIENT_KEY_ID:?Set EMAIL_CLIENT_KEY_ID in the env file}
+      EMAIL_CLIENT__PRIVATE_KEY_FILE: /run/secrets/email_client_key
+      EMAIL_CLIENT__ISSUER: ${IDENTITY_ISSUER:?Set IDENTITY_ISSUER in the env file}
+      EMAIL_CLIENT__TOKEN_URL: http://identity:8080/oauth/token
+      # The services talk to identity on the internal network with HTTP.
+      EMAIL_CLIENT__ALLOW_INSECURE_HTTP: "true"
+      EMAIL_IDENTITY__URL: http://identity:8080
+      EMAIL_IDENTITY__ALLOW_INSECURE_HTTP: "true"
+      EMAIL_EVENTS__URL: http://events:8080
+      EMAIL_EVENTS__ALLOW_INSECURE_HTTP: "true"
+      EMAIL_AUTH__ISSUER: ${IDENTITY_ISSUER:?Set IDENTITY_ISSUER in the env file}
+      EMAIL_AUTH__JWKS_URL: http://identity:8080/.well-known/jwks.json
+      EMAIL_AUTH__ALLOW_INSECURE_HTTP: "true"
+      # The introspection URL must be the address in the network. The default comes from the issuer.
+      EMAIL_AUTH__INTROSPECT__ISSUER: ${IDENTITY_ISSUER:?Set IDENTITY_ISSUER in the env file}
+      EMAIL_AUTH__INTROSPECT__URL: http://identity:8080/oauth/introspect
+      EMAIL_AUTH__INTROSPECT__ALLOW_INSECURE_HTTP: "true"
+      # The provider of the email service. The provider is a port that config selects. The SMTP
+      # password is in the secrets store under the name smtp/password, not here (see docs/compose.md).
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:?Set EMAIL_PROVIDER in the env file}
+      EMAIL_SMTP__HOST: ${EMAIL_SMTP_HOST:?Set EMAIL_SMTP_HOST in the env file}
+      EMAIL_SMTP__PORT: ${EMAIL_SMTP_PORT:?Set EMAIL_SMTP_PORT in the env file}
+      EMAIL_SMTP__TLS: ${EMAIL_SMTP_TLS:?Set EMAIL_SMTP_TLS in the env file}
+      EMAIL_SMTP__ALLOW_INSECURE: ${EMAIL_SMTP_ALLOW_INSECURE:-false}
+      # An empty user name sends with no auth.
+      EMAIL_SMTP__USERNAME: ${EMAIL_SMTP_USERNAME:-}
+      # An empty value gives the image default.
+      EMAIL_SMTP__HELO_NAME: ${EMAIL_SMTP_HELO_NAME:-}
+      EMAIL_SMTP__TIMEOUT: ${EMAIL_SMTP_TIMEOUT:-30s}
+      EMAIL_SECRETS__MASTER_KEY_FILE: /run/secrets/email_secrets_master_key
+      EMAIL_SECRETS__MASTER_KEY_ID: ${EMAIL_SECRETS_MASTER_KEY_ID:?Set EMAIL_SECRETS_MASTER_KEY_ID in the env file}
+      # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/compose.md.
+      EMAIL_RETENTION__AUDIT_STREAM__PERIOD: ${AUDIT_STREAM_RETENTION:-24h}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    secrets:
+      - email_client_key
+      - email_secrets_master_key
+    # No published port. Only services on the network "services" call the email service.
+    # The admin port 9090 stays unpublished.
+    healthcheck:
+      test: ["CMD", "/email", "healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 30s
+    networks:
+      - services
+
+  # The SMTP test server for a local install and for the smoke test. It starts only with the
+  # profile "mailpit". The SMTP port 1025 stays unpublished. The UI and the API have no login,
+  # so keep MAILPIT_BIND on 127.0.0.1.
+  mailpit:
+    <<: *hardened
+    image: axllent/mailpit:v1.34.0
+    profiles:
+      - mailpit
+    restart: unless-stopped
+    read_only: true
+    # The message data is in memory only.
+    tmpfs:
+      - /tmp
+    ports:
+      - "${MAILPIT_BIND:-127.0.0.1}:${MAILPIT_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - services
+
 # Two networks (finding R4 of the PR review). Only the collector is on both.
 # A business service joins "services". It cannot reach Loki, Tempo, or Prometheus.
 networks:
   services:
   observability:
 
-# The master key file of identity and the client keys of the events, audit, and helpdesk services. A file keeps its
-# owner and mode (see docs/compose.md).
+# The master key file of identity, the client keys of the events, audit, helpdesk, and email services, and the master
+# key file of the email service. A file keeps its owner and mode (see docs/compose.md).
 secrets:
   identity_master_key:
     file: ${IDENTITY_MASTER_KEY_FILE:?Set IDENTITY_MASTER_KEY_FILE in the env file}
@@ -455,6 +557,10 @@ secrets:
     file: ${AUDIT_CLIENT_KEY_FILE:?Set AUDIT_CLIENT_KEY_FILE in the env file}
   helpdesk_client_key:
     file: ${HELPDESK_CLIENT_KEY_FILE:?Set HELPDESK_CLIENT_KEY_FILE in the env file}
+  email_client_key:
+    file: ${EMAIL_CLIENT_KEY_FILE:?Set EMAIL_CLIENT_KEY_FILE in the env file}
+  email_secrets_master_key:
+    file: ${EMAIL_SECRETS_MASTER_KEY_FILE:?Set EMAIL_SECRETS_MASTER_KEY_FILE in the env file}
 
 volumes:
   postgres-data:

@@ -53,14 +53,38 @@ check_reader() {
   return 1
 }
 
+# The services in VALKEY_SCRIPTING_SERVICES can run EVAL and EVALSHA on their own keys. An unset or
+# empty value gives no service. Each name must pass the name rule and be in the service list.
+check_scripting() {
+  scripting="${VALKEY_SCRIPTING_SERVICES:-}"
+  [ -n "$scripting" ] || return 0
+  rest="$scripting,"
+  while [ -n "$rest" ]; do
+    name="${rest%%,*}"
+    rest="${rest#*,}"
+    if ! check_name "$name"; then
+      echo "ERROR: VALKEY_SCRIPTING_SERVICES has a bad service name: $name" >&2
+      return 1
+    fi
+    case ",$1," in
+      *",$name,"*) ;;
+      *)
+        echo "ERROR: VALKEY_SCRIPTING_SERVICES names $name, which is not in the service list" >&2
+        return 1
+        ;;
+    esac
+  done
+}
+
 if [ "${1:-}" = "--check-names" ]; then
-  check_list "${2:-}" && check_reader "${2:-}"
+  check_list "${2:-}" && check_reader "${2:-}" && check_scripting "${2:-}"
   exit $?
 fi
 
 services="${CONSTELLATION_SERVICES:-}"
 check_list "$services" || exit 1
 check_reader "$services" || exit 1
+check_scripting "$services" || exit 1
 audit_reader="${AUDIT_STREAM_READER:-audit}"
 
 # Examine each password before the script changes anything.
@@ -106,6 +130,9 @@ expect_ok() {
 # also gets the selectors of AuditReaderSelectors() of v0.9.0. Only this user reads audit streams.
 # The reader lists the set "audit.apps" with SSCAN, not SMEMBERS. No selector has +srem.
 # No selector gives access to the old set audit.streams.
+# A service in VALKEY_SCRIPTING_SERVICES also gets +eval +evalsha after -@scripting. Valkey checks
+# each command and each key of a script against the ACL of the caller. A script cannot touch a key
+# that the rule ~<svc>:* does not allow. The commands -function, SCRIPT, and FCALL stay refused.
 # Each selector is in quotes, because valkey-cli splits the rule at spaces.
 provision() {
   svc="$1"
@@ -116,7 +143,11 @@ provision() {
   if [ "$svc" = "$audit_reader" ]; then
     audit_sel="$audit_sel \"(~audit.stream:* +xreadgroup +xack +xautoclaim +xpending +xinfo|groups +xinfo|stream +xinfo|consumers +xgroup|create +xgroup|createconsumer +xgroup|delconsumer +xrange)\" \"(~audit.apps +sscan)\""
   fi
-  reply=$(cli "ACL SETUSER $svc reset on #$hash ~$svc:* +@all -@admin -@dangerous -@scripting -function -scan -randomkey -dbsize -memory \"(~events.stream:$svc +xadd +xtrim)\" \"(~events.stream:* +xreadgroup +xack +xautoclaim +xpending +xinfo|groups +xinfo|stream +xinfo|consumers +xgroup|create +xgroup|createconsumer +xgroup|delconsumer +xrange)\" $audit_sel")
+  script_perm=""
+  case ",${VALKEY_SCRIPTING_SERVICES:-}," in
+    *",$svc,"*) script_perm="+eval +evalsha" ;;
+  esac
+  reply=$(cli "ACL SETUSER $svc reset on #$hash ~$svc:* +@all -@admin -@dangerous -@scripting $script_perm -function -scan -randomkey -dbsize -memory \"(~events.stream:$svc +xadd +xtrim)\" \"(~events.stream:* +xreadgroup +xack +xautoclaim +xpending +xinfo|groups +xinfo|stream +xinfo|consumers +xgroup|create +xgroup|createconsumer +xgroup|delconsumer +xrange)\" $audit_sel")
   expect_ok "$reply"
   echo "valkey: provisioned $svc"
 }
