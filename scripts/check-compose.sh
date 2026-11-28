@@ -178,7 +178,9 @@ scripting_check() {
     fail provision-scripting "VALKEY_SCRIPTING_SERVICES=$1 with $2 gave exit code $code"
   fi
 }
-scripting_check '' identity,audit,email 0
+scripting_check '' identity,audit,email 1
+scripting_check '' identity,audit 0
+scripting_check identity identity,audit,email 1
 scripting_check email identity,audit,email 0
 scripting_check 'email,identity' identity,audit,email 0
 scripting_check crm identity,audit,email 1

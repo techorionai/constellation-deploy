@@ -78,7 +78,7 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID` | none | Path of the client key file of the email service on the host, and the ID of the key. The ID is not a secret. |
 | `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID` | none | Path of the master key file of the email service on the host, and the ID of the key. The ID is not a secret. |
 | `EMAIL_PROVIDER` | none | The provider of the email service. The value `smtp` selects the SMTP adapter. See "Email service". |
-| `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_TLS` | none | Host, port, and TLS mode of the SMTP server. The TLS mode is `starttls`, `tls`, or `none`. |
+| `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_TLS` | none | Host, port, and TLS mode of the SMTP server. The TLS mode is `starttls`, `implicit`, or `none`. |
 | `EMAIL_SMTP_ALLOW_INSECURE` | `false` | The value `true` allows `EMAIL_SMTP_TLS=none`. Use it only for Mailpit. |
 | `EMAIL_SMTP_USERNAME` | empty | User name for the SMTP server. An empty value sends with no auth. |
 | `EMAIL_SMTP_HELO_NAME`, `EMAIL_SMTP_TIMEOUT` | empty, `30s` | HELO name and time limit of the SMTP adapter. An empty HELO name gives the image default. |
@@ -111,12 +111,13 @@ Do not publish other ports. This includes the OTLP ports of the collector (4317 
 
 ## Networks
 
-The base has two networks.
+The base has three networks.
 
-- `services` has `postgres`, `valkey`, the two provisioning services, `otel-collector`, `identity`, `events`, `audit`, `helpdesk`, `email`, `mailpit`, and each later platform service.
+- `services` has `postgres`, `valkey`, the two provisioning services, `otel-collector`, `identity`, `events`, `audit`, `helpdesk`, `email`, and each later platform service.
+- `mail` has `email` and `mailpit` only. Mailpit has no login, so a platform service must not reach it.
 - `observability` has `otel-collector`, `prometheus`, `loki`, `tempo`, and `grafana`.
 
-Only the collector is on both networks. A platform service cannot reach Loki, Tempo, or Prometheus, so it cannot read the telemetry of other services. The observability containers cannot reach PostgreSQL or Valkey.
+Only the collector is on both `services` and `observability`. A platform service cannot reach Loki, Tempo, or Prometheus, so it cannot read the telemetry of other services. The observability containers cannot reach PostgreSQL or Valkey.
 
 Limit: Loki, Tempo, Prometheus, and the collector have no authentication. A platform service can still send false telemetry to the collector, also under the `service.name` of another service. Do not trust the `service.name` of a record as proof of its source.
 
@@ -291,16 +292,16 @@ The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/t
 
 ## Email service
 
-The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.1.1`, the database `email`, and the Valkey user `email`. It publishes no host port. Callers are in the network `services`. The admin port `9090` is not published.
+The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.1.1`, the database `email`, and the Valkey user `email`. It publishes no host port. Callers are in the network `services`. The service is also on the network `mail`, which it shares only with Mailpit. The admin port `9090` is not published.
 
-The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` selects the provider with config only. This Compose install sets `EMAIL_PROVIDER=smtp`. A change of the provider is a change of config, not of code.
+The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` selects the provider with config only. This Compose install sets `EMAIL_PROVIDER=smtp`. A change of the provider is a change of config, not of code: set `EMAIL_PROVIDER` and the variables of the new provider in `.env`, then run `docker compose up -d email`. The image `0.1.1` has only the provider `smtp`. A later image adds more providers.
 
 - The email service is a service client (see "Service clients"). Make its key with `bash scripts/new-service-client.sh email events:producer`. The role `events:producer` lets the service register its 6 event types.
 - The audience of a token for the email service is `email`. A token of another audience gives 401. A token with too few scopes gives 403.
 - The roles are `sender` (send a message, read the own messages, read templates), `viewer` (the read permissions, also `email:message:read_all`), and `admin` (all 9 permissions). A principal with `email:message:read_all` reads the messages of all apps. Thus `viewer` and `admin` read the messages of all apps. Give a caller service the role `email:sender` only.
 - Before a send, an admin must make a sender rule for the app of the caller and the domain of the `from` address, and the template if the send uses one. Without a sender rule, a send gives 422 `sender_not_allowed`.
 - The email pool has 14 connections (`EMAIL_DATABASE__MAX_CONNS`): 10 and 4 for the workers. The image defaults apply to the workers (4) and to the age limit of a message (`12h`).
-- The email service has a send queue in Valkey. The queue uses one Lua script, so the user `email` needs `EVAL` and `EVALSHA`. `provision/valkey.sh` gives `+eval +evalsha` only to the names in `VALKEY_SCRIPTING_SERVICES`. Valkey checks each command and each key of the script against the ACL of the user, so the script cannot touch a key of another service. `-function` and the other `@scripting` commands stay refused. Each name in the list must be in `CONSTELLATION_SERVICES`. Otherwise the provisioner stops with an error.
+- The email service has a send queue in Valkey. The queue uses one Lua script, so the user `email` needs `EVAL` and `EVALSHA`. `provision/valkey.sh` gives `+eval +evalsha` only to the names in `VALKEY_SCRIPTING_SERVICES`. Valkey checks each command and each key of the script against the ACL of the user, so the script cannot touch a key of another service. `-function` and the other `@scripting` commands stay refused. Each name in the list must be in `CONSTELLATION_SERVICES`. Otherwise the provisioner stops with an error. If `email` is in `CONSTELLATION_SERVICES`, it must also be in `VALKEY_SCRIPTING_SERVICES`. Otherwise the provisioner stops with an error, because the send queue would fail with `NOPERM` while the service shows healthy.
 
 ### SMTP variables
 
@@ -309,14 +310,14 @@ The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` s
 | `EMAIL_PROVIDER` | `EMAIL_PROVIDER` | The provider. Use `smtp`. |
 | `EMAIL_SMTP_HOST` | `EMAIL_SMTP__HOST` | Host of the SMTP server. The value `change-me` is a placeholder. |
 | `EMAIL_SMTP_PORT` | `EMAIL_SMTP__PORT` | Port of the SMTP server. |
-| `EMAIL_SMTP_TLS` | `EMAIL_SMTP__TLS` | `starttls`, `tls`, or `none`. |
+| `EMAIL_SMTP_TLS` | `EMAIL_SMTP__TLS` | `starttls`, `implicit`, or `none`. |
 | `EMAIL_SMTP_ALLOW_INSECURE` | `EMAIL_SMTP__ALLOW_INSECURE` | `true` is necessary for `none`. |
 | `EMAIL_SMTP_USERNAME` | `EMAIL_SMTP__USERNAME` | User name. An empty value sends with no auth. |
 | `EMAIL_SMTP_HELO_NAME` | `EMAIL_SMTP__HELO_NAME` | HELO name. An empty value gives the image default. |
 | `EMAIL_SMTP_TIMEOUT` | `EMAIL_SMTP__TIMEOUT` | Time limit. The default is `30s`. |
 | None | `EMAIL_SMTP__PASSWORD_SECRET` | The image default `smtp/password` is the name of the password in the secrets store. |
 
-For a real SMTP server, use `EMAIL_SMTP_TLS=starttls` and port `587`, or `EMAIL_SMTP_TLS=tls` and port `465`. The adapter sends the password with `PLAIN` and only on TLS. The image has the public CA certificates. A private CA is not supported in this release.
+For a real SMTP server, use `EMAIL_SMTP_TLS=starttls` and port `587`, or `EMAIL_SMTP_TLS=implicit` and port `465`. The adapter sends the password with `PLAIN` and only on TLS. The image has the public CA certificates. A private CA is not supported in this release.
 
 If you keep `EMAIL_SMTP_HOST=change-me`, the service starts, but it cannot connect. The log shows the reason `connection_failed`. Each send retries for approximately 2 hours and then fails with `attempts_exhausted`. Set the host before the first send.
 
@@ -341,6 +342,8 @@ rm smtp-password.txt
 
 The service reads the secret only at start, so restart it after each change. Remove the password file after the command. If `EMAIL_SMTP_USERNAME` is set and the secret does not exist, the service does not start.
 
+The smoke test does not test an authenticated SMTP send. Mailpit in this install has no TLS, and the adapter sends the password only on TLS. Test this flow by hand with your SMTP server.
+
 ### Mailpit
 
 Mailpit is an SMTP test server. It starts only with the profile `mailpit`. A production install sends through a real SMTP server and does not start Mailpit. To use Mailpit, set these values in `.env` and start the profile:
@@ -354,7 +357,7 @@ EMAIL_SMTP_ALLOW_INSECURE=true
 EMAIL_SMTP_USERNAME=
 ```
 
-Open the UI at `http://127.0.0.1:8025` to see each email that the service sent. The UI and the API have no login, so keep `MAILPIT_BIND` on `127.0.0.1`. Mailpit keeps its messages in memory and accepts mail for each recipient. Do not use it as a real mail server.
+Open the UI at `http://127.0.0.1:8025` to see each email that the service sent. The UI and the API have no login, so keep `MAILPIT_BIND` on `127.0.0.1`. Mailpit is on the network `mail` only, so only the email service and the host port reach it. Mailpit does not check for a new version, so it makes no outbound request. Mailpit keeps its messages in memory and accepts mail for each recipient. Do not use it as a real mail server.
 
 ### Upgrade and smoke test
 
@@ -419,7 +422,7 @@ Backup: keep a copy of the folder `secrets/`. It has the master key of identity,
 Two one-shot services make the objects. They are idempotent. A second run gives the same result.
 
 - `provision-postgres` makes the role `<svc>` and the database `<svc>` with the role as owner. It removes the `CONNECT` permission of `PUBLIC` and gives it to the role. A service cannot connect to the database of another service. The script also removes `CONNECT` and `TEMP` of `PUBLIC` on the databases `postgres` and `template1`, and it sets `CONNECTION LIMIT` of each role to `SERVICE_DB_CONNECTION_LIMIT`.
-- `provision-valkey` makes the ACL user `<svc>`. The user can use the keys `<svc>:*` and the commands `+@all -@admin -@dangerous -@scripting -function -scan -randomkey -dbsize -memory`. A service in `VALKEY_SCRIPTING_SERVICES` also gets `+eval +evalsha` (see "Email service"). Valkey does not filter `SCAN`, `RANDOMKEY`, `DBSIZE`, and `MEMORY` by key pattern, so they would show the key names of other services. A script (`EVAL`) can block Valkey for all services, so scripts are off. Each user also has two selectors for the event streams (see "Event stream ACL") and one selector for the audit streams (see "Audit stream ACL"). The reader user has two more. The script registers each service in the set `audit.apps` (see "Audit stream ACL"). The script saves the users to the ACL file in the `valkey-data` volume, so they stay after a restart. The ACL file has the SHA-256 hash of each password, not the password. When you delete a name from `CONSTELLATION_SERVICES`, `provision-valkey` deletes it from `audit.apps`. The ACL user of the name stays.
+- `provision-valkey` makes the ACL user `<svc>`. The user can use the keys `<svc>:*` and the commands `+@all -@admin -@dangerous -@scripting -function -scan -randomkey -dbsize -memory`. A service in `VALKEY_SCRIPTING_SERVICES` also gets `+eval +evalsha` (see "Email service"). Valkey does not filter `SCAN`, `RANDOMKEY`, `DBSIZE`, and `MEMORY` by key pattern, so they would show the key names of other services. A script (`EVAL`) can block Valkey for all services, so only the services in `VALKEY_SCRIPTING_SERVICES` can run one. The risk is accepted for the email service: a script of the email user that loops for ever makes Valkey answer `BUSY` to all users after 5 seconds, and the user `email` cannot stop it. To recover, run `SCRIPT KILL` with the admin user. If the script wrote a key, `SCRIPT KILL` gives `UNKILLABLE`. Then run `SHUTDOWN NOSAVE` with the admin user and start Valkey again. Valkey loses the writes after the last save. An attacker needs the Valkey password of the email service or code execution in its container. Each user also has two selectors for the event streams (see "Event stream ACL") and one selector for the audit streams (see "Audit stream ACL"). The reader user has two more. The script registers each service in the set `audit.apps` (see "Audit stream ACL"). The script saves the users to the ACL file in the `valkey-data` volume, so they stay after a restart. The ACL file has the SHA-256 hash of each password, not the password. When you delete a name from `CONSTELLATION_SERVICES`, `provision-valkey` deletes it from `audit.apps`. The ACL user of the name stays.
 
 The scripts do not print passwords, and they do not put passwords on a command line. The scripts reject the placeholder `change-me`, a password with fewer than 12 characters, and a Valkey password with white space, before they change anything. Services connect to PostgreSQL directly. Do not put a pooler in transaction mode between them, because it breaks the advisory locks of the migrations.
 

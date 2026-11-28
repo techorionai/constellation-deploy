@@ -514,8 +514,10 @@ services:
       timeout: 3s
       retries: 6
       start_period: 30s
+    # The network "mail" is for the Mailpit profile. The email service is the only member besides Mailpit.
     networks:
       - services
+      - mail
 
   # The SMTP test server for a local install and for the smoke test. It starts only with the
   # profile "mailpit". The SMTP port 1025 stays unpublished. The UI and the API have no login,
@@ -527,6 +529,9 @@ services:
       - mailpit
     restart: unless-stopped
     read_only: true
+    environment:
+      # No request to GitHub for a new version. The admin did not configure this traffic.
+      MP_DISABLE_VERSION_CHECK: "true"
     # The message data is in memory only.
     tmpfs:
       - /tmp
@@ -537,14 +542,17 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+    # Only the email service shares this network. A platform service cannot read or send test email.
     networks:
-      - services
+      - mail
 
-# Two networks (finding R4 of the PR review). Only the collector is on both.
+# Three networks. The network "mail" has only the email service and Mailpit.
+# Only the collector is on both "services" and "observability".
 # A business service joins "services". It cannot reach Loki, Tempo, or Prometheus.
 networks:
   services:
   observability:
+  mail:
 
 # The master key file of identity, the client keys of the events, audit, helpdesk, and email services, and the master
 # key file of the email service. A file keeps its owner and mode (see docs/compose.md).

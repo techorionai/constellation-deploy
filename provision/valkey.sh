@@ -55,8 +55,21 @@ check_reader() {
 
 # The services in VALKEY_SCRIPTING_SERVICES can run EVAL and EVALSHA on their own keys. An unset or
 # empty value gives no service. Each name must pass the name rule and be in the service list.
+# The service email has a send queue that needs EVAL and EVALSHA. If email is in the service list,
+# it must also be in VALKEY_SCRIPTING_SERVICES. Otherwise the service is healthy but each send fails.
 check_scripting() {
   scripting="${VALKEY_SCRIPTING_SERVICES:-}"
+  case ",$1," in
+    *",email,"*)
+      case ",$scripting," in
+        *",email,"*) ;;
+        *)
+          echo "ERROR: the service list has email, so VALKEY_SCRIPTING_SERVICES must name email" >&2
+          return 1
+          ;;
+      esac
+      ;;
+  esac
   [ -n "$scripting" ] || return 0
   rest="$scripting,"
   while [ -n "$rest" ]; do

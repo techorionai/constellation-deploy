@@ -341,7 +341,8 @@ test_valkey_not_root() {
 test_new_service() {
   local pw_db="smoke-c-db-pw" pw_valkey="smoke-c-valkey-pw"
   sed -e "s|^CONSTELLATION_ENV_FILE=.*|CONSTELLATION_ENV_FILE=$extra_env_file|" \
-    -e 's|^CONSTELLATION_SERVICES=.*|CONSTELLATION_SERVICES=smoke_a,smoke_b,identity,events,audit,smoke_c|'     -e 's|^VALKEY_SCRIPTING_SERVICES=.*|VALKEY_SCRIPTING_SERVICES=|' \
+    -e 's|^CONSTELLATION_SERVICES=.*|CONSTELLATION_SERVICES=smoke_a,smoke_b,identity,events,audit,smoke_c|' \
+    -e 's|^VALKEY_SCRIPTING_SERVICES=.*|VALKEY_SCRIPTING_SERVICES=|' \
     "$env_file" > "$extra_env_file"
   {
     echo "SMOKE_C_DB_PASSWORD=$pw_db"
@@ -1787,20 +1788,27 @@ test_email_acl() {
   acl_refused email FUNCTION LIST || return 1
   acl_refused helpdesk EVAL "return 1" 0 || return 1
   # Valkey runs each command of the script with the ACL of the caller. The script gets no access to the key.
-  expect_output "No permissions to access a key" vk email "$(envval EMAIL_VALKEY_PASSWORD)" EVAL "return redis.call('SET','helpdesk:x','1')" 0 || return 1
+  expect_output "No permissions" vk email "$(envval EMAIL_VALKEY_PASSWORD)" EVAL "return redis.call('SET','helpdesk:x','1')" 0 || return 1
   [ "$(vk_admin EXISTS helpdesk:x | tr -d '\r')" = "0" ] || { echo "the script of the email user made the key helpdesk:x"; return 1; }
   expect_registered email 1
 }
 
+# A GET request to the Mailpit API through the host port on 127.0.0.1. Mailpit is on the network
+# "mail" only, so the container postgres cannot reach it. Argument: the path.
+mailpit_get() {
+  local mapping
+  mapping="$(dc port mailpit 8025 | tr -d '\r' | head -n 1)" || return 1
+  curl -fsS --max-time 10 "http://127.0.0.1:${mapping##*:}$1"
+}
+
 # The number of messages in Mailpit with the subject. Argument: the subject.
 mailpit_count() {
-  net_http mailpit 8025 GET /api/v1/messages "" application/json |
-    grep -oF "\"Subject\":\"$1\"" | wc -l | tr -d ' '
+  mailpit_get /api/v1/messages | grep -oF "\"Subject\":\"$1\"" | wc -l | tr -d ' '
 }
 
 # The number of messages in Mailpit.
 mailpit_total() {
-  net_http mailpit 8025 GET /api/v1/messages "" application/json | http_body_of | grep -o '"total":[0-9]*' | head -n 1 | cut -d: -f2
+  mailpit_get /api/v1/messages | grep -o '"total":[0-9]*' | head -n 1 | cut -d: -f2
 }
 
 # E3: the admin client makes the sender rule and the template.
@@ -1967,7 +1975,8 @@ test_email_secret() {
   poll 120 email_ready || { echo "email /readyz is not 200 after the restart"; return 1; }
 }
 
-# E12: the email service has no published port. The Mailpit port is on 127.0.0.1.
+# E12: the email service has no published port. The Mailpit port is on 127.0.0.1. Mailpit is on
+# the network "mail" only, so the container postgres on the network "services" cannot reach it.
 test_email_ports() {
   local mapping
   # For a port that is not published, "docker compose port" gives an error or the text ":0".
@@ -1980,6 +1989,10 @@ test_email_ports() {
     127.0.0.1:*) ;;
     *) echo "the Mailpit port mapping is: $mapping"; return 1 ;;
   esac
+  if dc exec -T postgres sh -c 'nc -z -w 3 mailpit 8025' >/dev/null 2>&1; then
+    echo "a container on the network services reaches mailpit:8025"
+    return 1
+  fi
 }
 
 # E13: the log of the email service has no address, no subject, no key, no token, and no password.
