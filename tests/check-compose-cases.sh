@@ -64,19 +64,81 @@ while IFS= read -r -d '' file; do
   fi
 done < <(cd "$repo_root" && git ls-files -z '*.sh')
 
-# U1: an env file with no EMAIL_SMTP_HOST stops docker compose config. The error names the variable.
+# Helper for the email provider cases. It prints the output of docker compose config for an env file.
+email_config() {
+  (cd "$repo_root" &&     HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k     EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k     docker compose --env-file "$1" config 2>&1)
+}
+
+# Plan 016 U1: the configuration selects the provider. An env file with no SMTP variable does not stop
+# docker compose config when EMAIL_PROVIDER=ses. An env file with no SES variable does not stop it when
+# EMAIL_PROVIDER=smtp.
 tmp="$(mktemp -d)"
-grep -v '^EMAIL_SMTP_HOST=' "$repo_root/tests/smoke.env" > "$tmp/env"
-u1_output="$(cd "$repo_root" && \
-  HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-  EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
-  docker compose --env-file "$tmp/env" config 2>&1)"
-u1_code=$?
-if [ "$u1_code" -ne 0 ] && printf '%s\n' "$u1_output" | grep -qF 'EMAIL_SMTP_HOST'; then
-  echo "ok: U1: no EMAIL_SMTP_HOST stops docker compose config"
+grep -vE '^(EMAIL_PROVIDER|EMAIL_SMTP_[A-Z_]*)=' "$repo_root/tests/smoke.env" > "$tmp/ses.env"
+printf 'EMAIL_PROVIDER=ses
+EMAIL_SES_REGION=eu-west-1
+EMAIL_SES_SNS_TOPIC_ARNS=arn:aws:sns:eu-west-1:111122223333:t
+' >> "$tmp/ses.env"
+if out="$(email_config "$tmp/ses.env")" && printf '%s
+' "$out" | grep -qF 'EMAIL_PROVIDER: ses'; then
+  echo "ok: provider ses: docker compose config works with no SMTP variable"
 else
-  echo "FAIL: U1: expected a failure that names EMAIL_SMTP_HOST, got exit code $u1_code"
-  echo "$u1_output"
+  echo "FAIL: provider ses: docker compose config fails with no SMTP variable"
+  echo "$out"
+  failed=1
+fi
+grep -vE '^(EMAIL_PROVIDER|EMAIL_SES_[A-Z_]*)=' "$repo_root/tests/smoke.env" > "$tmp/smtp.env"
+if out="$(email_config "$tmp/smtp.env")" && printf '%s
+' "$out" | grep -qF 'EMAIL_PROVIDER: smtp'; then
+  echo "ok: provider smtp: docker compose config works with no SES variable"
+else
+  echo "FAIL: provider smtp: docker compose config fails with no SES variable"
+  echo "$out"
+  failed=1
+fi
+rm -rf "$tmp"
+tmp=""
+
+# U3: the 7 SES names of .env map to the config names of the email service. No emulator variable.
+tmp="$(mktemp -d)"
+cp "$repo_root/tests/smoke.env" "$tmp/env"
+printf 'EMAIL_PROVIDER=ses
+EMAIL_SES_REGION=eu-west-1
+EMAIL_SES_CONFIGURATION_SET=cs1
+EMAIL_SES_SNS_TOPIC_ARNS=arn:aws:sns:eu-west-1:111122223333:t
+EMAIL_SES_MAX_MESSAGE_BYTES=5242880
+EMAIL_SES_SNS_MAX_AGE=2h
+EMAIL_PROVIDER_NOTIFICATIONS_RETENTION=96h
+EMAIL_SES_ACCESS_KEY_ID=AKIAEXAMPLE
+' >> "$tmp/env"
+# The later line of an env file wins.
+u3_output="$(email_config "$tmp/env")"
+u3_ok=1
+for pair in 'EMAIL_PROVIDER: ses' 'EMAIL_SES__REGION: eu-west-1' 'EMAIL_SES__CONFIGURATION_SET: cs1'   'EMAIL_SES__SNS__TOPIC_ARNS: arn:aws:sns:eu-west-1:111122223333:t' 'EMAIL_SES__MAX_MESSAGE_BYTES: "5242880"'   'EMAIL_SES__SNS__MAX_AGE: 2h' 'EMAIL_RETENTION__PROVIDER_NOTIFICATIONS__PERIOD: 96h' 'EMAIL_SES__ACCESS_KEY_ID: AKIAEXAMPLE'; do
+  printf '%s
+' "$u3_output" | grep -qF "$pair" || { echo "FAIL: U3: missing $pair"; u3_ok=0; }
+done
+if printf '%s
+' "$u3_output" | grep -qE 'EMAIL_SES__(ENDPOINT|ALLOW_INSECURE)'; then
+  echo "FAIL: U3: the email service has an emulator variable"
+  u3_ok=0
+fi
+if [ "$u3_ok" -eq 1 ]; then
+  echo "ok: U3: SES variables map to config names"
+else
+  failed=1
+fi
+rm -rf "$tmp"
+tmp=""
+
+# U4: EMAIL_TRUSTED_PROXIES maps to EMAIL_HTTP__TRUSTED_PROXIES.
+tmp="$(mktemp -d)"
+cp "$repo_root/tests/smoke.env" "$tmp/env"
+printf 'EMAIL_TRUSTED_PROXIES=172.16.0.0/12
+' >> "$tmp/env"
+if email_config "$tmp/env" | grep -qF 'EMAIL_HTTP__TRUSTED_PROXIES: 172.16.0.0/12'; then
+  echo "ok: U4: trusted proxies map"
+else
+  echo "FAIL: U4: EMAIL_HTTP__TRUSTED_PROXIES has no value"
   failed=1
 fi
 rm -rf "$tmp"

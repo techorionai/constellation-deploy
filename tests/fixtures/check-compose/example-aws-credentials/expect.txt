@@ -1,0 +1,1 @@
+ERROR: aws-credential: .env.example: AWS_ACCESS_KEY_ID

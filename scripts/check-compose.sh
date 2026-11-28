@@ -226,6 +226,38 @@ if [ -f "$compose_file" ]; then
   done
 fi
 
+# 10. No AWS credential is in compose.yaml or .env.example, also not in a comment line. The default
+# AWS credential chain reads these variables from the environment. A value in a file is plain text.
+for file in "$compose_file" "$example_file"; do
+  [ -f "$file" ] || continue
+  for aws_var in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE; do
+    if grep -q "$aws_var" "$file"; then
+      fail aws-credential "$(basename "$file"): $aws_var"
+    fi
+  done
+done
+
+# 11. The configuration selects the email provider. docker compose config must work for each provider
+# with only the variables of that provider. An env file with no SMTP variable and EMAIL_PROVIDER=ses
+# must pass. An env file with no SES variable and EMAIL_PROVIDER=smtp must pass.
+if [ -f "$compose_file" ] && [ -f "$example_file" ]; then
+  provider_tmp="$(mktemp -d)"
+  grep -vE '^#?[[:space:]]*(EMAIL_PROVIDER|EMAIL_SMTP_[A-Z_]*)=' "$example_file" > "$provider_tmp/ses.env"
+  printf 'EMAIL_PROVIDER=ses
+EMAIL_SES_REGION=eu-west-1
+EMAIL_SES_SNS_TOPIC_ARNS=arn:aws:sns:eu-west-1:111122223333:example
+' >> "$provider_tmp/ses.env"
+  grep -vE '^#?[[:space:]]*(EMAIL_PROVIDER|EMAIL_SES_[A-Z_]*|EMAIL_PROVIDER_NOTIFICATIONS_RETENTION)=' "$example_file" > "$provider_tmp/smtp.env"
+  printf 'EMAIL_PROVIDER=smtp
+' >> "$provider_tmp/smtp.env"
+  for provider in ses smtp; do
+    if ! (cd "$folder" && CONSTELLATION_ENV_FILE="$provider_tmp/$provider.env"       docker compose --env-file "$provider_tmp/$provider.env" config --quiet >/dev/null 2>&1); then
+      fail email-provider-config "docker compose config fails with EMAIL_PROVIDER=$provider"
+    fi
+  done
+  rm -rf "$provider_tmp"
+fi
+
 if [ "$failed" -ne 0 ]; then
   exit 1
 fi

@@ -443,7 +443,7 @@ services:
 
   email:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-email:0.1.1
+    image: ghcr.io/techorionai/constellation-email:0.2.0
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -486,18 +486,33 @@ services:
       EMAIL_AUTH__INTROSPECT__ISSUER: ${IDENTITY_ISSUER:?Set IDENTITY_ISSUER in the env file}
       EMAIL_AUTH__INTROSPECT__URL: http://identity:8080/oauth/introspect
       EMAIL_AUTH__INTROSPECT__ALLOW_INSECURE_HTTP: "true"
-      # The provider of the email service. The provider is a port that config selects. The SMTP
-      # password is in the secrets store under the name smtp/password, not here (see docs/compose.md).
-      EMAIL_PROVIDER: ${EMAIL_PROVIDER:?Set EMAIL_PROVIDER in the env file}
-      EMAIL_SMTP__HOST: ${EMAIL_SMTP_HOST:?Set EMAIL_SMTP_HOST in the env file}
-      EMAIL_SMTP__PORT: ${EMAIL_SMTP_PORT:?Set EMAIL_SMTP_PORT in the env file}
-      EMAIL_SMTP__TLS: ${EMAIL_SMTP_TLS:?Set EMAIL_SMTP_TLS in the env file}
+      # The provider of the email service. The provider is a port that config selects: smtp or ses.
+      # The default is smtp. No variable of one provider is required here, so docker compose config
+      # works for both providers. The email service checks the variables of the selected provider at
+      # start and names a missing variable. The SMTP password and the AWS secret key are in the
+      # secrets store, not here (see docs/compose.md).
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
+      EMAIL_SMTP__HOST: ${EMAIL_SMTP_HOST:-}
+      EMAIL_SMTP__PORT: ${EMAIL_SMTP_PORT:-587}
+      EMAIL_SMTP__TLS: ${EMAIL_SMTP_TLS:-starttls}
       EMAIL_SMTP__ALLOW_INSECURE: ${EMAIL_SMTP_ALLOW_INSECURE:-false}
       # An empty user name sends with no auth.
       EMAIL_SMTP__USERNAME: ${EMAIL_SMTP_USERNAME:-}
       # An empty value gives the image default.
       EMAIL_SMTP__HELO_NAME: ${EMAIL_SMTP_HELO_NAME:-}
       EMAIL_SMTP__TIMEOUT: ${EMAIL_SMTP_TIMEOUT:-30s}
+      # The SES provider. The service reads these variables only when EMAIL_PROVIDER=ses. An empty
+      # value gives the image default. An empty access key ID gives the default AWS credential chain.
+      # No AWS credential is in this file (see docs/compose.md).
+      EMAIL_SES__REGION: ${EMAIL_SES_REGION:-}
+      EMAIL_SES__CONFIGURATION_SET: ${EMAIL_SES_CONFIGURATION_SET:-}
+      EMAIL_SES__SNS__TOPIC_ARNS: ${EMAIL_SES_SNS_TOPIC_ARNS:-}
+      EMAIL_SES__MAX_MESSAGE_BYTES: ${EMAIL_SES_MAX_MESSAGE_BYTES:-}
+      EMAIL_SES__SNS__MAX_AGE: ${EMAIL_SES_SNS_MAX_AGE:-}
+      EMAIL_SES__ACCESS_KEY_ID: ${EMAIL_SES_ACCESS_KEY_ID:-}
+      EMAIL_RETENTION__PROVIDER_NOTIFICATIONS__PERIOD: ${EMAIL_PROVIDER_NOTIFICATIONS_RETENTION:-}
+      # The CIDR list of the reverse proxies in front of the email service.
+      EMAIL_HTTP__TRUSTED_PROXIES: ${EMAIL_TRUSTED_PROXIES:-}
       EMAIL_SECRETS__MASTER_KEY_FILE: /run/secrets/email_secrets_master_key
       EMAIL_SECRETS__MASTER_KEY_ID: ${EMAIL_SECRETS_MASTER_KEY_ID:?Set EMAIL_SECRETS_MASTER_KEY_ID in the env file}
       # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/compose.md.
@@ -506,8 +521,11 @@ services:
     secrets:
       - email_client_key
       - email_secrets_master_key
-    # No published port. Only services on the network "services" call the email service.
-    # The admin port 9090 stays unpublished.
+    # The port is for the SES notification endpoint. A TLS reverse proxy on the host forwards only
+    # POST /v1/provider-notifications/ses from the internet (see docs/compose.md). The admin port
+    # 9090 stays unpublished.
+    ports:
+      - "${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}:8080"
     healthcheck:
       test: ["CMD", "/email", "healthcheck"]
       interval: 10s

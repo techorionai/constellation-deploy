@@ -1752,7 +1752,7 @@ test_mcp_audience() {
   [ "$before" = "$after" ] || { echo "the audit entries of the MCP channel changed from $before to $after"; return 1; }
 }
 
-# The email service and Mailpit. The checks E1 to E13 use the clients smoke_email (role sender),
+# The email service and Mailpit. The checks E1 to E14 use the clients smoke_email (role sender),
 # smoke_email_admin (role admin), and smoke_helpdesk. The state of one check for a later check
 # is in files in $key_dir, because run_check runs each check in a subshell.
 
@@ -1975,15 +1975,15 @@ test_email_secret() {
   poll 120 email_ready || { echo "email /readyz is not 200 after the restart"; return 1; }
 }
 
-# E12: the email service has no published port. The Mailpit port is on 127.0.0.1. Mailpit is on
-# the network "mail" only, so the container postgres on the network "services" cannot reach it.
+# E12: the email service port and the Mailpit port are on 127.0.0.1. Mailpit is on the network
+# "mail" only, so the container postgres on the network "services" cannot reach it.
 test_email_ports() {
   local mapping
-  # For a port that is not published, "docker compose port" gives an error or the text ":0".
-  if mapping="$(dc port email 8080 2>&1 | tr -d '\r' | head -n 1)" && [[ "$mapping" =~ :[1-9][0-9]*$ ]]; then
-    echo "the email service has a published port: $mapping"
-    return 1
-  fi
+  mapping="$(dc port email 8080 | tr -d '\r' | head -n 1)"
+  case "$mapping" in
+    127.0.0.1:*) ;;
+    *) echo "the email port mapping is: $mapping"; return 1 ;;
+  esac
   mapping="$(dc port mailpit 8025 | tr -d '\r' | head -n 1)"
   case "$mapping" in
     127.0.0.1:*) ;;
@@ -1993,6 +1993,18 @@ test_email_ports() {
     echo "a container on the network services reaches mailpit:8025"
     return 1
   fi
+}
+
+# E14: with EMAIL_PROVIDER=smtp, the notification endpoint gives 404 provider_not_configured for the
+# provider ses and for the provider smtp. The request has no token.
+test_email_notification_endpoint() {
+  local provider out
+  for provider in ses smtp; do
+    out="$(net_http email 8080 POST "/v1/provider-notifications/$provider" "" text/plain '{}')"
+    [ "$(printf '%s
+' "$out" | http_status_of)" = "404" ] || { echo "the provider $provider gave: $out"; return 1; }
+    printf '%s' "$out" | grep -qF 'provider_not_configured' || { echo "no provider_not_configured for $provider in: $out"; return 1; }
+  done
 }
 
 # E13: the log of the email service has no address, no subject, no key, no token, and no password.
@@ -2146,6 +2158,7 @@ run_check "E9: email refuses a token with a read scope" test_email_denied
 run_check "E10: email refuses a token for another audience" test_email_audience
 run_check "E11: SMTP password in the secrets store" test_email_secret
 run_check "E12: ports of email and Mailpit" test_email_ports
+run_check "E14: notification endpoint refuses a provider that is not configured" test_email_notification_endpoint
 run_check "E13: no secret, address, or subject in the email log" test_email_no_secret_in_logs
 
 if [ "${#failures[@]}" -ne 0 ]; then
