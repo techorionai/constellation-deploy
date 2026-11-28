@@ -1,0 +1,7 @@
+services:
+  mailpit:
+    image: axllent/mailpit:v1.34.0
+    profiles:
+      - mailpit
+    ports:
+      - "0.0.0.0:8025:8025"

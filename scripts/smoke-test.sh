@@ -259,7 +259,7 @@ test_up() {
 check_states() {
   local states service state health code
   states="$(dc ps -a --format '{{.Service}} {{.State}} {{.Health}} {{.ExitCode}}')"
-  for service in postgres valkey prometheus grafana identity events audit helpdesk; do
+  for service in postgres valkey prometheus grafana identity events audit helpdesk email mailpit; do
     health="$(printf '%s\n' "$states" | awk -v s="$service" '$1 == s { print $3 }')"
     if [ "$health" != "healthy" ]; then
       echo "$service is not healthy: $health"
@@ -342,6 +342,7 @@ test_new_service() {
   local pw_db="smoke-c-db-pw" pw_valkey="smoke-c-valkey-pw"
   sed -e "s|^CONSTELLATION_ENV_FILE=.*|CONSTELLATION_ENV_FILE=$extra_env_file|" \
     -e 's|^CONSTELLATION_SERVICES=.*|CONSTELLATION_SERVICES=smoke_a,smoke_b,identity,events,audit,smoke_c|' \
+    -e 's|^VALKEY_SCRIPTING_SERVICES=.*|VALKEY_SCRIPTING_SERVICES=|' \
     "$env_file" > "$extra_env_file"
   {
     echo "SMOKE_C_DB_PASSWORD=$pw_db"
@@ -502,6 +503,17 @@ make_keys() {
   # The smoke client calls the helpdesk and reads the event catalog. Only the host reads its key.
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
     smoke_helpdesk helpdesk:support_agent events:reader >/dev/null || return 1
+  # The email service has one client for its events and a master key for its secrets store. The
+  # smoke clients smoke_email (role sender) and smoke_email_admin (role admin) call it.
+  bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
+    email events:producer >/dev/null || return 1
+  bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
+    smoke_email email:sender >/dev/null || return 1
+  bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
+    smoke_email_admin email:admin >/dev/null || return 1
+  openssl rand -base64 32 > "$key_dir/email-master-key" || return 1
+  chmod 0444 "$key_dir/email-master-key"
+  chmod 0444 "$key_dir/email-client-key.pem"
   chmod 0444 "$key_dir/helpdesk-client-key.pem"
   chmod 0444 "$key_dir/audit-client-key.pem"
   chmod 0444 "$key_dir/events-client-key.pem"
@@ -514,8 +526,11 @@ make_keys() {
   EVENTS_CLIENT_KEY_FILE="$host_dir/events-client-key.pem"
   AUDIT_CLIENT_KEY_FILE="$host_dir/audit-client-key.pem"
   HELPDESK_CLIENT_KEY_FILE="$host_dir/helpdesk-client-key.pem"
+  EMAIL_CLIENT_KEY_FILE="$host_dir/email-client-key.pem"
+  EMAIL_SECRETS_MASTER_KEY_FILE="$host_dir/email-master-key"
   IDENTITY_CLIENTS_PATH="$host_dir/identity-clients.yaml"
   export IDENTITY_MASTER_KEY_FILE EVENTS_CLIENT_KEY_FILE AUDIT_CLIENT_KEY_FILE HELPDESK_CLIENT_KEY_FILE IDENTITY_CLIENTS_PATH
+  export EMAIL_CLIENT_KEY_FILE EMAIL_SECRETS_MASTER_KEY_FILE
 }
 
 # Read a URL from the container postgres. It is in the network "services", like a business service.
@@ -1349,11 +1364,15 @@ der_to_raw() {
 
 # One HTTP/1.0 request from the container postgres to a service in the network "services".
 # The output has the status line, the headers, and the body, with no CR characters.
-# Arguments: host, port, method, path, bearer token (can be empty), content type, body.
+# Arguments: host, port, method, path, bearer token (can be empty), content type, body, one extra
+# header line (can be empty).
 net_http() {
-  local host="$1" port="$2" method="$3" path="$4" token="$5" ctype="$6" body="${7:-}" auth=""
+  local host="$1" port="$2" method="$3" path="$4" token="$5" ctype="$6" body="${7:-}" extra="${8:-}" auth=""
   if [ -n "$token" ]; then
     auth="Authorization: Bearer $token"$'\r\n'
+  fi
+  if [ -n "$extra" ]; then
+    auth="$auth$extra"$'\r\n'
   fi
   printf '%s %s HTTP/1.0\r\nHost: %s:%s\r\n%sContent-Type: %s\r\nContent-Length: %s\r\n\r\n%s' \
     "$method" "$path" "$host" "$port" "$auth" "$ctype" "${#body}" "$body" |
@@ -1733,7 +1752,280 @@ test_mcp_audience() {
   [ "$before" = "$after" ] || { echo "the audit entries of the MCP channel changed from $before to $after"; return 1; }
 }
 
-make_keys || { echo "FAIL: the keys of identity, events, audit, and helpdesk"; exit 1; }
+# The email service and Mailpit. The checks E1 to E13 use the clients smoke_email (role sender),
+# smoke_email_admin (role admin), and smoke_helpdesk. The state of one check for a later check
+# is in files in $key_dir, because run_check runs each check in a subshell.
+
+email_healthy() {
+  [ "$(dc ps --format '{{.Service}} {{.Health}}' | awk '$1 == "email" { print $2 }')" = "healthy" ] &&
+    [ "$(dc ps --format '{{.Service}} {{.Health}}' | awk '$1 == "mailpit" { print $2 }')" = "healthy" ]
+}
+
+email_ready() {
+  svc_get http://email:9090/readyz >/dev/null
+}
+
+# E1: the email service and Mailpit are healthy and the readiness endpoint of the email service
+# gives 200. It is ready only after it published its event types and its manifest.
+test_email_healthy() {
+  if ! poll 120 email_healthy; then
+    echo "email or mailpit is not healthy in 120 seconds"
+    dc logs --tail 30 email mailpit
+    return 1
+  fi
+  poll 120 email_ready || { echo "email /readyz is not 200"; dc logs --tail 30 email; return 1; }
+}
+
+# E2: the Valkey user email can run the commands of the send queue on its own keys. It cannot run
+# a command on a key of another service, and it cannot run FUNCTION. Only the email user can run
+# EVAL. A script of the email user cannot change a key of another service.
+test_email_acl() {
+  acl_allowed email ZADD email:sendq 1 x || return 1
+  acl_allowed email ZRANGEBYSCORE email:sendq 0 1 || return 1
+  acl_allowed email EVAL "return 1" 1 email:sendq || return 1
+  acl_allowed email EVALSHA 0000000000000000000000000000000000000000 1 email:sendq || return 1
+  acl_refused email ZADD helpdesk:x 1 x || return 1
+  acl_refused email FUNCTION LIST || return 1
+  acl_refused helpdesk EVAL "return 1" 0 || return 1
+  # Valkey runs each command of the script with the ACL of the caller. The script gets no access to the key.
+  expect_output "No permissions" vk email "$(envval EMAIL_VALKEY_PASSWORD)" EVAL "return redis.call('SET','helpdesk:x','1')" 0 || return 1
+  [ "$(vk_admin EXISTS helpdesk:x | tr -d '\r')" = "0" ] || { echo "the script of the email user made the key helpdesk:x"; return 1; }
+  expect_registered email 1
+}
+
+# A GET request to the Mailpit API through the host port on 127.0.0.1. Mailpit is on the network
+# "mail" only, so the container postgres cannot reach it. Argument: the path.
+mailpit_get() {
+  local mapping
+  mapping="$(dc port mailpit 8025 | tr -d '\r' | head -n 1)" || return 1
+  curl -fsS --max-time 10 "http://127.0.0.1:${mapping##*:}$1"
+}
+
+# The number of messages in Mailpit with the subject. Argument: the subject.
+mailpit_count() {
+  mailpit_get /api/v1/messages | grep -oF "\"Subject\":\"$1\"" | wc -l | tr -d ' '
+}
+
+# The number of messages in Mailpit.
+mailpit_total() {
+  mailpit_get /api/v1/messages | grep -o '"total":[0-9]*' | head -n 1 | cut -d: -f2
+}
+
+# E3: the admin client makes the sender rule and the template.
+test_email_rules() {
+  local token out status
+  token="$(client_token smoke_email_admin email "email:sender:write email:template:write")" ||
+    { echo "$token"; return 1; }
+  out="$(net_http email 8080 POST /v1/sender-rules "$token" application/json \
+    '{"app":"smoke_email","kind":"domain","value":"smoke.example"}')"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "201" ] || { echo "POST /v1/sender-rules gave: $out"; return 1; }
+  out="$(net_http email 8080 POST /v1/templates "$token" application/json \
+    '{"key":"smoke_hello","subject":"Smoke {{.Name}}","text":"Hello {{.Name}}","variables":[{"name":"Name","required":true}]}')"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "201" ] || { echo "POST /v1/templates gave: $out"; return 1; }
+}
+
+# E4: the sender sends the template. The message arrives in Mailpit once. A second send with the
+# same Idempotency-Key gives the same ID and no second message.
+test_email_send() {
+  local token out status id id2 name subject end body
+  token="$(client_token smoke_email email "email:message:send")" || { echo "$token"; return 1; }
+  name="$(openssl rand -hex 6)"
+  subject="Smoke $name"
+  body="{\"from\":\"noreply@smoke.example\",\"to\":[\"to@smoke.example\"],\"template\":{\"key\":\"smoke_hello\",\"variables\":{\"Name\":\"$name\"}}}"
+  out="$(net_http email 8080 POST /v1/messages "$token" application/json "$body" "Idempotency-Key: smoke-$name")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  id="$(printf '%s\n' "$out" | http_body_of | json_string id)"
+  if [ "$status" != "202" ] || [ -z "$id" ]; then
+    echo "POST /v1/messages gave: $out"
+    return 1
+  fi
+  printf '%s\n' "$id" >"$key_dir/email-message-id"
+  printf '%s\n' "$name" >"$key_dir/email-message-name"
+  end=$((SECONDS + 90))
+  until [ "$(mailpit_count "$subject")" = "1" ]; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "Mailpit has no message with the subject $subject in 90 seconds"
+      dc logs --tail 20 email
+      return 1
+    fi
+    sleep 3
+  done
+  out="$(net_http email 8080 POST /v1/messages "$token" application/json "$body" "Idempotency-Key: smoke-$name")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  id2="$(printf '%s\n' "$out" | http_body_of | json_string id)"
+  if [ "$status" != "202" ] || [ "$id2" != "$id" ]; then
+    echo "the second send gave: $out"
+    return 1
+  fi
+  sleep 10
+  [ "$(mailpit_count "$subject")" = "1" ] || { echo "Mailpit has $(mailpit_count "$subject") messages with the subject, not 1"; return 1; }
+}
+
+# E5: the sender reads the message. The status is sent.
+test_email_status() {
+  local token out id
+  id="$(cat "$key_dir/email-message-id" 2>/dev/null)"
+  [ -n "$id" ] || { echo "E4 made no message"; return 1; }
+  token="$(client_token smoke_email email "email:message:read")" || { echo "$token"; return 1; }
+  out="$(net_http email 8080 GET "/v1/messages/$id" "$token" application/json)"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "GET /v1/messages/$id gave: $out"; return 1; }
+  [ "$(printf '%s\n' "$out" | http_body_of | json_string status)" = "sent" ] || { echo "the status is not sent: $out"; return 1; }
+}
+
+# E6: the audit database has the send entry of smoke_email. The details have no address.
+test_email_audit() {
+  local id cond
+  id="$(cat "$key_dir/email-message-id" 2>/dev/null)"
+  [ -n "$id" ] || { echo "E4 made no message"; return 1; }
+  cond="service = 'email' AND action = 'email:message:send' AND result = 'success' AND actor = 'smoke_email'"
+  wait_audit_rows 90 "$cond" || { dc logs --tail 20 email; return 1; }
+  [ "$(audit_count "$cond AND details::text LIKE '%smoke.example%'")" = "0" ] ||
+    { echo "an audit entry of email:message:send has an address"; return 1; }
+}
+
+email_event_in_stream() {
+  # One entry is one line with the type and the subject, so both must be on the same line.
+  vk_admin XRANGE events.stream:email - + 2>&1 | tr -d '\r' |
+    grep -F "\"type\": \"email.message.sent\"" | grep -qF "\"subject\": \"messages/$email_message_id\""
+}
+
+# E7: the event catalog has the 6 types of the email service. The event stream of the email service
+# has the sent event of the message of E4.
+test_email_events() {
+  local token out type
+  token="$(client_token smoke_helpdesk events "events:catalog:read")" || { echo "$token"; return 1; }
+  out="$(net_http events 8080 GET "/v1/event-types?app=email&pageSize=10" "$token" application/json)"
+  for type in email.message.sent email.message.failed email.message.suppressed \
+    email.message.delivered email.message.bounced email.message.complained; do
+    if ! printf '%s' "$out" | grep -qF "\"$type\""; then
+      echo "the event catalog has no type $type: $out"
+      return 1
+    fi
+  done
+  email_message_id="$(cat "$key_dir/email-message-id" 2>/dev/null)"
+  [ -n "$email_message_id" ] || { echo "E4 made no message"; return 1; }
+  if ! poll 90 email_event_in_stream; then
+    echo "no event of the type email.message.sent with the subject messages/$email_message_id in events.stream:email"
+    vk_admin XRANGE events.stream:email - + 2>&1 | tr -d '\r' | tail -n 12
+    return 1
+  fi
+}
+
+# E8: a send with a sender address that no sender rule allows gives 422 sender_not_allowed.
+test_email_sender_not_allowed() {
+  local token out
+  token="$(client_token smoke_email email "email:message:send")" || { echo "$token"; return 1; }
+  out="$(net_http email 8080 POST /v1/messages "$token" application/json \
+    '{"from":"a@other.example","to":["to@smoke.example"],"content":{"subject":"Not allowed","text":"x"}}')"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "422" ] || { echo "the send gave: $out"; return 1; }
+  printf '%s' "$out" | grep -qF 'sender_not_allowed' || { echo "no sender_not_allowed in: $out"; return 1; }
+}
+
+# E9: a token with the scope email:template:read only cannot create a template. The refusal is in
+# the audit database with the result denied.
+test_email_denied() {
+  local token out
+  token="$(client_token smoke_email email "email:template:read")" || { echo "$token"; return 1; }
+  out="$(net_http email 8080 POST /v1/templates "$token" application/json \
+    '{"key":"smoke_denied","subject":"Denied","text":"x"}')"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "403" ] || { echo "POST /v1/templates with a read scope gave: $out"; return 1; }
+  wait_audit_rows 90 "service = 'email' AND result = 'denied' AND actor = 'smoke_email'"
+}
+
+# E10: the email service refuses a token for another audience. No message goes to Mailpit and the
+# audit database gets no new send entry.
+test_email_audience() {
+  local token out before after mail_before mail_after cond
+  cond="service = 'email' AND action = 'email:message:send'"
+  token="$(client_token smoke_helpdesk events "events:catalog:read")" || { echo "$token"; return 1; }
+  before="$(audit_count "$cond")"
+  mail_before="$(mailpit_total)"
+  out="$(net_http email 8080 POST /v1/messages "$token" application/json \
+    '{"from":"noreply@smoke.example","to":["to@smoke.example"],"content":{"subject":"Wrong audience","text":"x"}}')"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "401" ] || { echo "a token for the audience events gave: $out"; return 1; }
+  sleep 10
+  after="$(audit_count "$cond")"
+  mail_after="$(mailpit_total)"
+  [ "$before" = "$after" ] || { echo "the send entries of the audit database changed from $before to $after"; return 1; }
+  [ "$mail_before" = "$mail_after" ] || { echo "Mailpit messages changed from $mail_before to $mail_after"; return 1; }
+}
+
+email_run_secret_put() {
+  printf '%s' "$1" | dc run --rm -T email secrets put smtp/password
+}
+
+# E11: the command "secrets put" stores the SMTP password. The database has no plain value. The
+# audit database has the entry. The email service is healthy after a restart.
+test_email_secret() {
+  local value rows
+  value="smoke-smtp-$(openssl rand -hex 12)"
+  printf '%s\n' "$value" >"$key_dir/email-smtp-secret"
+  email_run_secret_put "$value" || { echo "secrets put failed"; return 1; }
+  rows="$(pg email "$(envval EMAIL_DB_PASSWORD)" email -c "SELECT t::text FROM platform_secrets t")" || return 1
+  [ -n "$rows" ] || { echo "platform_secrets has no row"; return 1; }
+  if printf '%s' "$rows" | grep -qF -- "$value"; then
+    echo "platform_secrets has the plain value"
+    return 1
+  fi
+  wait_audit_rows 90 "service = 'email' AND action = 'email:secret:put'" || return 1
+  dc restart email >/dev/null || return 1
+  poll 120 email_healthy || { echo "email is not healthy after the restart"; dc logs --tail 30 email; return 1; }
+  poll 120 email_ready || { echo "email /readyz is not 200 after the restart"; return 1; }
+}
+
+# E12: the email service has no published port. The Mailpit port is on 127.0.0.1. Mailpit is on
+# the network "mail" only, so the container postgres on the network "services" cannot reach it.
+test_email_ports() {
+  local mapping
+  # For a port that is not published, "docker compose port" gives an error or the text ":0".
+  if mapping="$(dc port email 8080 2>&1 | tr -d '\r' | head -n 1)" && [[ "$mapping" =~ :[1-9][0-9]*$ ]]; then
+    echo "the email service has a published port: $mapping"
+    return 1
+  fi
+  mapping="$(dc port mailpit 8025 | tr -d '\r' | head -n 1)"
+  case "$mapping" in
+    127.0.0.1:*) ;;
+    *) echo "the Mailpit port mapping is: $mapping"; return 1 ;;
+  esac
+  if dc exec -T postgres sh -c 'nc -z -w 3 mailpit 8025' >/dev/null 2>&1; then
+    echo "a container on the network services reaches mailpit:8025"
+    return 1
+  fi
+}
+
+# E13: the log of the email service has no address, no subject, no key, no token, and no password.
+test_email_no_secret_in_logs() {
+  local logs key_body name want
+  check_password_encoding EMAIL || return 1
+  logs="$(dc logs email 2>&1)" || return 1
+  key_body="$(sed -n 2p "$key_dir/email-client-key.pem")"
+  for name in EMAIL_DB_PASSWORD EMAIL_DB_PASSWORD_URLENCODED EMAIL_VALKEY_PASSWORD; do
+    if printf '%s' "$logs" | grep -qF -- "$(envval "$name")"; then
+      echo "the email log has the value of $name"
+      return 1
+    fi
+  done
+  if printf '%s' "$logs" | grep -qF -e 'PRIVATE KEY' -e "$key_body" -e 'eyJ'; then
+    echo "the email log has a private key or a token"
+    return 1
+  fi
+  if printf '%s' "$logs" | grep -qF -- "$(cat "$key_dir/email-master-key")"; then
+    echo "the email log has the master key"
+    return 1
+  fi
+  for want in "$(cat "$key_dir/email-smtp-secret" 2>/dev/null)" "smoke.example" \
+    "Smoke $(cat "$key_dir/email-message-name" 2>/dev/null)"; do
+    [ -n "${want#Smoke }" ] || continue
+    if printf '%s' "$logs" | grep -qF -- "$want"; then
+      echo "the email log has a secret, an address, or a subject"
+      return 1
+    fi
+  done
+}
+
+make_keys || { echo "FAIL: the keys of identity, events, audit, helpdesk, and email"; exit 1; }
 
 # Remove a project of an earlier run.
 dc down -v --remove-orphans >/dev/null 2>&1
@@ -1842,6 +2134,19 @@ run_check "M7: MCP link templates resource" test_mcp_link_templates
 run_check "M8: MCP refuses no token, metadata is public" test_mcp_no_token
 run_check "M9: MCP refuses a token for another audience" test_mcp_audience
 run_check "M10: no secret in the helpdesk log after the MCP checks" test_helpdesk_no_secret_in_logs
+run_check "E1: email and Mailpit are healthy, email is ready" test_email_healthy
+run_check "E2: email Valkey ACL, EVAL on own keys only" test_email_acl
+run_check "E3: sender rule and template" test_email_rules
+run_check "E4: send arrives in Mailpit once, idempotency key" test_email_send
+run_check "E5: message status is sent" test_email_status
+run_check "E6: send entry in the audit database, no address" test_email_audit
+run_check "E7: email event types in the catalog, sent event in the stream" test_email_events
+run_check "E8: a sender address with no rule is refused" test_email_sender_not_allowed
+run_check "E9: email refuses a token with a read scope" test_email_denied
+run_check "E10: email refuses a token for another audience" test_email_audience
+run_check "E11: SMTP password in the secrets store" test_email_secret
+run_check "E12: ports of email and Mailpit" test_email_ports
+run_check "E13: no secret, address, or subject in the email log" test_email_no_secret_in_logs
 
 if [ "${#failures[@]}" -ne 0 ]; then
   echo "smoke-test: ${#failures[@]} check(s) failed: ${failures[*]}"

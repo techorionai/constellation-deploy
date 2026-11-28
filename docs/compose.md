@@ -1,6 +1,6 @@
 # Docker Compose base
 
-`compose.yaml` runs the base of the platform on one host: PostgreSQL, Valkey, and the Grafana LGTM stack (OpenTelemetry Collector, Prometheus, Loki, Tempo, and Grafana). Each part is a separate container. It also runs the platform services identity, events, audit, and helpdesk.
+`compose.yaml` runs the base of the platform on one host: PostgreSQL, Valkey, and the Grafana LGTM stack (OpenTelemetry Collector, Prometheus, Loki, Tempo, and Grafana). Each part is a separate container. It also runs the platform services identity, events, audit, helpdesk, and email. The profile `mailpit` adds an SMTP test server.
 
 ## Requirements
 
@@ -12,28 +12,32 @@
 1. Copy the example file: `cp .env.example .env`.
 2. Protect the file: `chmod 600 .env`.
 3. Replace each `change-me` value in `.env` with a new password. To make a password, run `openssl rand -base64 32`. The containers reject the placeholder `change-me` and each password with fewer than 12 characters, and they do not start. This includes `GRAFANA_SECRET_KEY`. Set `IDENTITY_DB_PASSWORD_URLENCODED` to the URL-encoded form of `IDENTITY_DB_PASSWORD`. A password from `openssl rand -base64 32` can have the characters `+`, `/`, and `=`, so encode it.
-4. Make the master key of identity (see "Identity"):
+4. Make the master key of identity (see "Identity"). Make the master key of the email service too (see "Email service"):
 
    ```sh
    install -d -m 0700 secrets
    chmod 0700 secrets
    openssl rand -base64 32 > secrets/identity-master-key
+   openssl rand -base64 32 > secrets/email-master-key
    ```
 
-   Then set the owner and the mode of the file (see "Master key").
+   Then set the owner and the mode of the files (see "Master key" and "Email service").
 
-5. Make the client keys of the events, audit, and helpdesk services and the clients file of identity (see "Service clients"). Run this step before `docker compose up -d`. Without the clients file, identity does not start, and Docker makes no directory at the missing path.
+5. Make the client keys of the events, audit, helpdesk, and email services and the clients file of identity (see "Service clients"). Run this step before `docker compose up -d`. Without the clients file, identity does not start, and Docker makes no directory at the missing path.
 
    ```sh
    bash scripts/new-service-client.sh events
    bash scripts/new-service-client.sh audit
    bash scripts/new-service-client.sh helpdesk events:producer
+   bash scripts/new-service-client.sh email events:producer
    ```
 
-   Then set the owner of the key as the script prints (`sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem`). On Docker Desktop, use the fallback in "Service clients".
+   Then set the owner of the key as the script prints (`sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem`). On Docker Desktop, use the fallback in "Service clients".
+
+   Also set `EMAIL_SMTP_HOST` in `.env` to the host of your SMTP server. The value `change-me` makes each send fail (see "Email service"). For a local test, use Mailpit (see "Mailpit").
 
 6. Start the base: `docker compose up -d`.
-7. Examine the states: `docker compose ps`. The services `postgres`, `valkey`, `prometheus`, `grafana`, `identity`, `events`, `audit`, and `helpdesk` show `healthy`. The collector, Loki, and Tempo show `running`, because their images have no shell for a health check. The services `provision-postgres` and `provision-valkey` show `exited (0)`.
+7. Examine the states: `docker compose ps`. The services `postgres`, `valkey`, `prometheus`, `grafana`, `identity`, `events`, `audit`, `helpdesk`, and `email` show `healthy`. With the profile `mailpit`, the service `mailpit` also shows `healthy`. The collector, Loki, and Tempo show `running`, because their images have no shell for a health check. The services `provision-postgres` and `provision-valkey` show `exited (0)`.
 8. Open Grafana at `http://127.0.0.1:3000`. Log in with `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD`.
 
 Use `docker compose up -d` and not `docker compose up -d --wait` for the base. Compose 5 returns an error for `--wait` when a one-shot service exits and no other service depends on it. A service block that depends on both provisioning services (see "Add a service") works with `--wait`.
@@ -45,11 +49,12 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | Variable | Default | Use |
 | -------- | ------- | --- |
 | `CONSTELLATION_SERVICES` | empty | Names of the platform services. Comma-separated. |
+| `VALKEY_SCRIPTING_SERVICES` | empty | Names of the services that can run `EVAL` and `EVALSHA` on their own Valkey keys. Each name must be in `CONSTELLATION_SERVICES`. The email service needs it. See "Email service". |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD` | `postgres`, none | PostgreSQL admin. |
-| `POSTGRES_MAX_CONNECTIONS` | `250` | `max_connections` of PostgreSQL. |
+| `POSTGRES_MAX_CONNECTIONS` | `300` | `max_connections` of PostgreSQL. |
 | `VALKEY_ADMIN_PASSWORD` | none | Password of the Valkey `default` (admin) user. |
 | `VALKEY_MAXMEMORY` | `256mb` | Memory limit of Valkey. See "Valkey" for the sizing rules. |
-| `AUDIT_STREAM_RETENTION` | `24h` | Age limit of the audit streams of identity, events, and the helpdesk. See "Audit stream retention". |
+| `AUDIT_STREAM_RETENTION` | `24h` | Age limit of the audit streams of identity, events, the helpdesk, and the email service. See "Audit stream retention". |
 | `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | `admin`, none | Grafana admin. |
 | `GRAFANA_SECRET_KEY` | none | Key that Grafana uses to encrypt the secrets in its database. A change later makes the stored data source secrets unreadable. |
 | `SERVICE_DB_CONNECTION_LIMIT` | `50` | Maximum number of connections for each service role in PostgreSQL. Keep the number of services times this value lower than `POSTGRES_MAX_CONNECTIONS`. |
@@ -69,6 +74,15 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID` | none | Path of the client key file of the helpdesk on the host, and the ID of the key. The ID is not a secret. |
 | `HELPDESK_BIND`, `HELPDESK_PORT` | `127.0.0.1`, `8081` | Host IP and host port of the helpdesk. Keep the bind on loopback unless a TLS reverse proxy runs on the same host. |
 | `HELPDESK_TRUSTED_PROXIES` | empty | CIDR list of the reverse proxies in front of the helpdesk. Set it when you use a proxy (see "Helpdesk service"). |
+| `EMAIL_DB_PASSWORD`, `EMAIL_DB_PASSWORD_URLENCODED`, `EMAIL_VALKEY_PASSWORD` | none | Database and Valkey passwords of the email service. The second value is the URL-encoded form of the first. |
+| `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID` | none | Path of the client key file of the email service on the host, and the ID of the key. The ID is not a secret. |
+| `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID` | none | Path of the master key file of the email service on the host, and the ID of the key. The ID is not a secret. |
+| `EMAIL_PROVIDER` | none | The provider of the email service. The value `smtp` selects the SMTP adapter. See "Email service". |
+| `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_TLS` | none | Host, port, and TLS mode of the SMTP server. The TLS mode is `starttls`, `implicit`, or `none`. |
+| `EMAIL_SMTP_ALLOW_INSECURE` | `false` | The value `true` allows `EMAIL_SMTP_TLS=none`. Use it only for Mailpit. |
+| `EMAIL_SMTP_USERNAME` | empty | User name for the SMTP server. An empty value sends with no auth. |
+| `EMAIL_SMTP_HELO_NAME`, `EMAIL_SMTP_TIMEOUT` | empty, `30s` | HELO name and time limit of the SMTP adapter. An empty HELO name gives the image default. |
+| `MAILPIT_BIND`, `MAILPIT_PORT` | `127.0.0.1`, `8025` | Host IP and host port of the Mailpit UI and API. Mailpit starts only with the profile `mailpit`. |
 | `HELPDESK_PUBLIC_BASE_URL` | none | Public URL of the helpdesk, for example `http://localhost:8081`. It has no path and no `/` at the end. A host other than `localhost` needs `https://`. The MCP resource URL and the link templates use it. |
 | `HELPDESK_MCP_ALLOWED_ORIGINS` | empty | Origins that the MCP endpoint accepts, with a comma between them. Server clients send no `Origin` header, so the empty value is correct for them. |
 | `AUDIT_STREAM_READER` | `audit` | The one service user that reads the audit streams (see "Audit stream ACL"). It must be in `CONSTELLATION_SERVICES`. |
@@ -91,18 +105,19 @@ Grafana does not send requests to third parties. The news feed, Gravatar, the pl
 
 ## Ports
 
-Grafana, identity, and the helpdesk publish a host port. Grafana uses `${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}`. Identity uses `${IDENTITY_BIND:-127.0.0.1}:${IDENTITY_PORT:-8080}` for its public port. The helpdesk uses `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}` for its public port. MCP clients and API clients of a person must reach the helpdesk. To reach these services from other hosts, set the bind variable and put a TLS reverse proxy in front. Identity needs TLS for a host other than `localhost` (see "Identity"). TLS is out of scope for this repository.
+Grafana, identity, the helpdesk, and Mailpit (profile `mailpit`) publish a host port. Grafana uses `${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}`. Identity uses `${IDENTITY_BIND:-127.0.0.1}:${IDENTITY_PORT:-8080}` for its public port. The helpdesk uses `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}` for its public port. MCP clients and API clients of a person must reach the helpdesk. Mailpit uses `${MAILPIT_BIND:-127.0.0.1}:${MAILPIT_PORT:-8025}` for its UI and API. The UI has no login, so keep the bind on `127.0.0.1`. The SMTP port `1025` of Mailpit and the email service are not published. To reach these services from other hosts, set the bind variable and put a TLS reverse proxy in front. Identity needs TLS for a host other than `localhost` (see "Identity"). TLS is out of scope for this repository.
 
 Do not publish other ports. This includes the OTLP ports of the collector (4317 and 4318) and the admin port of each platform service (`:9090` with `/livez` and `/readyz`). A service in the `services` network reaches the collector at `http://otel-collector:4318`.
 
 ## Networks
 
-The base has two networks.
+The base has three networks.
 
-- `services` has `postgres`, `valkey`, the two provisioning services, `otel-collector`, `identity`, `events`, and each later platform service.
+- `services` has `postgres`, `valkey`, the two provisioning services, `otel-collector`, `identity`, `events`, `audit`, `helpdesk`, `email`, and each later platform service.
+- `mail` has `email` and `mailpit` only. Mailpit has no login, so a platform service must not reach it.
 - `observability` has `otel-collector`, `prometheus`, `loki`, `tempo`, and `grafana`.
 
-Only the collector is on both networks. A platform service cannot reach Loki, Tempo, or Prometheus, so it cannot read the telemetry of other services. The observability containers cannot reach PostgreSQL or Valkey.
+Only the collector is on both `services` and `observability`. A platform service cannot reach Loki, Tempo, or Prometheus, so it cannot read the telemetry of other services. The observability containers cannot reach PostgreSQL or Valkey.
 
 Limit: Loki, Tempo, Prometheus, and the collector have no authentication. A platform service can still send false telemetry to the collector, also under the `service.name` of another service. Do not trust the `service.name` of a record as proof of its source.
 
@@ -275,9 +290,82 @@ The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/t
 - Bifrost settings (roadmap item R20): set the connection type to Streamable HTTP and the URL to `<HELPDESK_PUBLIC_BASE_URL>/mcp`. Set `auth_type` to `none` and `allowed_extra_headers` to `["authorization"]`. Bifrost then sends the `Authorization` header of the caller to the helpdesk. Callers must authenticate to Bifrost with its own header, for example `x-bf-vk`. Never put a Bifrost key in `Authorization`, because the key goes to the helpdesk. Only a helpdesk token with the audience `helpdesk` goes in `Authorization: Bearer <token>`.
 - The smoke test makes the client `smoke_helpdesk` with the roles `helpdesk:support_agent` and `events:reader`. It gets a token with a `private_key_jwt` assertion and creates a customer and a ticket with the REST API and with the MCP endpoint (checks M1 to M10). Then it examines the audit entry in the audit database and the event types in the event catalog.
 
+## Email service
+
+The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.1.1`, the database `email`, and the Valkey user `email`. It publishes no host port. Callers are in the network `services`. The service is also on the network `mail`, which it shares only with Mailpit. The admin port `9090` is not published.
+
+The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` selects the provider with config only. This Compose install sets `EMAIL_PROVIDER=smtp`. A change of the provider is a change of config, not of code: set `EMAIL_PROVIDER` and the variables of the new provider in `.env`, then run `docker compose up -d email`. The image `0.1.1` has only the provider `smtp`. A later image adds more providers.
+
+- The email service is a service client (see "Service clients"). Make its key with `bash scripts/new-service-client.sh email events:producer`. The role `events:producer` lets the service register its 6 event types.
+- The audience of a token for the email service is `email`. A token of another audience gives 401. A token with too few scopes gives 403.
+- The roles are `sender` (send a message, read the own messages, read templates), `viewer` (the read permissions, also `email:message:read_all`), and `admin` (all 9 permissions). A principal with `email:message:read_all` reads the messages of all apps. Thus `viewer` and `admin` read the messages of all apps. Give a caller service the role `email:sender` only.
+- Before a send, an admin must make a sender rule for the app of the caller and the domain of the `from` address, and the template if the send uses one. Without a sender rule, a send gives 422 `sender_not_allowed`.
+- The email pool has 14 connections (`EMAIL_DATABASE__MAX_CONNS`): 10 and 4 for the workers. The image defaults apply to the workers (4) and to the age limit of a message (`12h`).
+- The email service has a send queue in Valkey. The queue uses one Lua script, so the user `email` needs `EVAL` and `EVALSHA`. `provision/valkey.sh` gives `+eval +evalsha` only to the names in `VALKEY_SCRIPTING_SERVICES`. Valkey checks each command and each key of the script against the ACL of the user, so the script cannot touch a key of another service. `-function` and the other `@scripting` commands stay refused. Each name in the list must be in `CONSTELLATION_SERVICES`. Otherwise the provisioner stops with an error. If `email` is in `CONSTELLATION_SERVICES`, it must also be in `VALKEY_SCRIPTING_SERVICES`. Otherwise the provisioner stops with an error, because the send queue would fail with `NOPERM` while the service shows healthy.
+
+### SMTP variables
+
+| `.env` name | Config name | Use |
+| ----------- | ----------- | --- |
+| `EMAIL_PROVIDER` | `EMAIL_PROVIDER` | The provider. Use `smtp`. |
+| `EMAIL_SMTP_HOST` | `EMAIL_SMTP__HOST` | Host of the SMTP server. The value `change-me` is a placeholder. |
+| `EMAIL_SMTP_PORT` | `EMAIL_SMTP__PORT` | Port of the SMTP server. |
+| `EMAIL_SMTP_TLS` | `EMAIL_SMTP__TLS` | `starttls`, `implicit`, or `none`. |
+| `EMAIL_SMTP_ALLOW_INSECURE` | `EMAIL_SMTP__ALLOW_INSECURE` | `true` is necessary for `none`. |
+| `EMAIL_SMTP_USERNAME` | `EMAIL_SMTP__USERNAME` | User name. An empty value sends with no auth. |
+| `EMAIL_SMTP_HELO_NAME` | `EMAIL_SMTP__HELO_NAME` | HELO name. An empty value gives the image default. |
+| `EMAIL_SMTP_TIMEOUT` | `EMAIL_SMTP__TIMEOUT` | Time limit. The default is `30s`. |
+| None | `EMAIL_SMTP__PASSWORD_SECRET` | The image default `smtp/password` is the name of the password in the secrets store. |
+
+For a real SMTP server, use `EMAIL_SMTP_TLS=starttls` and port `587`, or `EMAIL_SMTP_TLS=implicit` and port `465`. The adapter sends the password with `PLAIN` and only on TLS. The image has the public CA certificates. A private CA is not supported in this release.
+
+If you keep `EMAIL_SMTP_HOST=change-me`, the service starts, but it cannot connect. The log shows the reason `connection_failed`. Each send retries for approximately 2 hours and then fails with `attempts_exhausted`. Set the host before the first send.
+
+### Master key and SMTP password
+
+The secrets store of the email service has the SMTP password. It is a Compose file secret `email_secrets_master_key` that reads the file `EMAIL_SECRETS_MASTER_KEY_FILE`. Set `EMAIL_SECRETS_MASTER_KEY_ID` to the ID of the key. Make the key and set the mode like the master key of identity (see "Master key"):
+
+```sh
+openssl rand -base64 32 > secrets/email-master-key
+sudo chown 65532:65532 secrets/email-master-key && chmod 0400 secrets/email-master-key
+```
+
+On Docker Desktop, use `chmod 0444` on the file and keep the mode `0700` on the folder `secrets/`. Keep a copy of the file. The stored secrets are unreadable without it. Never put the key in `.env`.
+
+If the SMTP server needs a login, set `EMAIL_SMTP_USERNAME` in `.env`. Then put the password in the secrets store. The command reads the password from standard input, so it is not in the shell history or in the list of processes. `-T` gives the standard input to the command:
+
+```sh
+docker compose run --rm -T email secrets put smtp/password < smtp-password.txt
+docker compose restart email
+rm smtp-password.txt
+```
+
+The service reads the secret only at start, so restart it after each change. Remove the password file after the command. If `EMAIL_SMTP_USERNAME` is set and the secret does not exist, the service does not start.
+
+The smoke test does not test an authenticated SMTP send. Mailpit in this install has no TLS, and the adapter sends the password only on TLS. Test this flow by hand with your SMTP server.
+
+### Mailpit
+
+Mailpit is an SMTP test server. It starts only with the profile `mailpit`. A production install sends through a real SMTP server and does not start Mailpit. To use Mailpit, set these values in `.env` and start the profile:
+
+```txt
+COMPOSE_PROFILES=mailpit
+EMAIL_SMTP_HOST=mailpit
+EMAIL_SMTP_PORT=1025
+EMAIL_SMTP_TLS=none
+EMAIL_SMTP_ALLOW_INSECURE=true
+EMAIL_SMTP_USERNAME=
+```
+
+Open the UI at `http://127.0.0.1:8025` to see each email that the service sent. The UI and the API have no login, so keep `MAILPIT_BIND` on `127.0.0.1`. Mailpit is on the network `mail` only, so only the email service and the host port reach it. Mailpit does not check for a new version, so it makes no outbound request. Mailpit keeps its messages in memory and accepts mail for each recipient. Do not use it as a real mail server.
+
+### Upgrade and smoke test
+
+See "Upgrade from v0.8.0 to v0.9.0". The smoke test makes the clients `smoke_email` (role `email:sender`) and `smoke_email_admin` (role `email:admin`). The admin makes a sender rule and a template. The sender sends the template to Mailpit, and the test reads the message from the Mailpit API. Then it examines the audit entry, the 6 event types, the denied cases, the secrets store, and the logs (checks E1 to E13).
+
 ## Audit stream retention
 
-Identity, events, and the helpdesk trim their audit stream by age. `compose.yaml` sets `IDENTITY_RETENTION__AUDIT_STREAM__PERIOD`, `EVENTS_RETENTION__AUDIT_STREAM__PERIOD`, and `HELPDESK_RETENTION__AUDIT_STREAM__PERIOD` to `AUDIT_STREAM_RETENTION`. The default is `24h`. The image default is `168h`.
+Identity, events, the helpdesk, and the email service trim their audit stream by age. `compose.yaml` sets `IDENTITY_RETENTION__AUDIT_STREAM__PERIOD`, `EVENTS_RETENTION__AUDIT_STREAM__PERIOD`, `HELPDESK_RETENTION__AUDIT_STREAM__PERIOD`, and `EMAIL_RETENTION__AUDIT_STREAM__PERIOD` to `AUDIT_STREAM_RETENTION`. The default is `24h`. The image default is `168h`.
 
 - The trim also deletes entries that the audit service did not read. If the audit service stops for longer than the period, the platform loses audit entries without a sign. Set `AUDIT_STREAM_RETENTION` to a value that is longer than the longest stop of the audit service. After a stop, examine the audit service and make it read the streams before the period ends.
 - A short period keeps the streams small. Identity writes a `denied` audit entry for each failed request to `/oauth/token`. An unauthenticated caller can make these entries. Identity `0.9.0` and later limit them with four buckets. A request of an unauthenticated caller goes through `token_denied` (30 in 1 minute for each IP), `token_denied_daily` (1000 in 24 hours for each IP), and `token_denied_global` (100000 in 24 hours). A request of a client that authenticated goes through `token_denied` and `token_denied_client` (600 in 1 hour for each client ID). The counter `identity.audit.denied_dropped` counts the dropped entries, with the `reason` values `rate_limit_token_denied`, `rate_limit_token_denied_daily`, `rate_limit_token_denied_global`, `rate_limit_token_denied_client`, `rate_limit_admin_denied`, `rate_limit_admin_denied_daily`, and `fallback_limit`. Watch it in Grafana. An attacker can use up the global bucket and stop the denied token entries of unauthenticated callers for 24 hours. The denied token entries of authenticated clients still pass. Behind a proxy without `IDENTITY_TRUSTED_PROXIES`, all clients share one `token_denied` bucket. See "Valkey" for the sizing rules.
@@ -334,7 +422,7 @@ Backup: keep a copy of the folder `secrets/`. It has the master key of identity,
 Two one-shot services make the objects. They are idempotent. A second run gives the same result.
 
 - `provision-postgres` makes the role `<svc>` and the database `<svc>` with the role as owner. It removes the `CONNECT` permission of `PUBLIC` and gives it to the role. A service cannot connect to the database of another service. The script also removes `CONNECT` and `TEMP` of `PUBLIC` on the databases `postgres` and `template1`, and it sets `CONNECTION LIMIT` of each role to `SERVICE_DB_CONNECTION_LIMIT`.
-- `provision-valkey` makes the ACL user `<svc>`. The user can use the keys `<svc>:*` and the commands `+@all -@admin -@dangerous -@scripting -function -scan -randomkey -dbsize -memory`. Valkey does not filter `SCAN`, `RANDOMKEY`, `DBSIZE`, and `MEMORY` by key pattern, so they would show the key names of other services. A script (`EVAL`) can block Valkey for all services, so scripts are off. Each user also has two selectors for the event streams (see "Event stream ACL") and one selector for the audit streams (see "Audit stream ACL"). The reader user has two more. The script registers each service in the set `audit.apps` (see "Audit stream ACL"). The script saves the users to the ACL file in the `valkey-data` volume, so they stay after a restart. The ACL file has the SHA-256 hash of each password, not the password. When you delete a name from `CONSTELLATION_SERVICES`, `provision-valkey` deletes it from `audit.apps`. The ACL user of the name stays.
+- `provision-valkey` makes the ACL user `<svc>`. The user can use the keys `<svc>:*` and the commands `+@all -@admin -@dangerous -@scripting -function -scan -randomkey -dbsize -memory`. A service in `VALKEY_SCRIPTING_SERVICES` also gets `+eval +evalsha` (see "Email service"). Valkey does not filter `SCAN`, `RANDOMKEY`, `DBSIZE`, and `MEMORY` by key pattern, so they would show the key names of other services. A script (`EVAL`) can block Valkey for all services, so only the services in `VALKEY_SCRIPTING_SERVICES` can run one. The risk is accepted for the email service: a script of the email user that loops for ever makes Valkey answer `BUSY` to all users after 5 seconds, and the user `email` cannot stop it. To recover, run `SCRIPT KILL` with the admin user. If the script wrote a key, `SCRIPT KILL` gives `UNKILLABLE`. Then run `SHUTDOWN NOSAVE` with the admin user and start Valkey again. Valkey loses the writes after the last save. An attacker needs the Valkey password of the email service or code execution in its container. Each user also has two selectors for the event streams (see "Event stream ACL") and one selector for the audit streams (see "Audit stream ACL"). The reader user has two more. The script registers each service in the set `audit.apps` (see "Audit stream ACL"). The script saves the users to the ACL file in the `valkey-data` volume, so they stay after a restart. The ACL file has the SHA-256 hash of each password, not the password. When you delete a name from `CONSTELLATION_SERVICES`, `provision-valkey` deletes it from `audit.apps`. The ACL user of the name stays.
 
 The scripts do not print passwords, and they do not put passwords on a command line. The scripts reject the placeholder `change-me`, a password with fewer than 12 characters, and a Valkey password with white space, before they change anything. Services connect to PostgreSQL directly. Do not put a pooler in transaction mode between them, because it breaks the advisory locks of the migrations.
 
@@ -459,7 +547,7 @@ bash tests/new-service-client-cases.sh  # Tests of scripts/new-service-client.sh
 bash scripts/smoke-test.sh           # Live containers. Takes some minutes.
 ```
 
-Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the six exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, and `AUDIT_CLIENT_KEY_ID` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
+Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the 12 exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, `AUDIT_CLIENT_KEY_ID`, `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, and `EMAIL_SECRETS_MASTER_KEY_ID` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
 
 Run `scripts/smoke-test.sh` directly on the host, not under `act`. A relative bind mount does not work under `act` with a Docker Desktop host. The script uses the project name `constellation-smoke` and the values of `tests/smoke.env`. The values in this file are for tests only. The script removes its containers and volumes at the end.
 
@@ -527,6 +615,30 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.8.0 to v0.9.0
+
+The release `v0.9.0` adds the email service `0.1.1` and the optional Mailpit profile. It changes the default of `POSTGRES_MAX_CONNECTIONS` from `250` to `300`. The email service is a fifth service role, and 5 times 50 is not lower than 250. Do these steps in this order:
+
+1. Make a backup of the databases and of the folder `secrets/`.
+2. Get the files of the release `v0.9.0`.
+3. In `.env`, add `email` to `CONSTELLATION_SERVICES` and to `VALKEY_SCRIPTING_SERVICES`. Add `EMAIL_DB_PASSWORD`, `EMAIL_DB_PASSWORD_URLENCODED`, `EMAIL_VALKEY_PASSWORD`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID`, `EMAIL_PROVIDER=smtp`, `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_TLS`, and `EMAIL_SMTP_ALLOW_INSECURE`. Until these values exist, each Compose command stops with an error that names the variable.
+4. If `.env` sets `POSTGRES_MAX_CONNECTIONS`, set it to 300 or more. An install with no value gets the new default.
+5. Run `bash scripts/new-service-client.sh email events:producer`. Set the owner of the key as the script says. Restart identity: `docker compose restart identity`.
+6. Make the master key file of the email service with its mode (see "Email service"). Set `EMAIL_SECRETS_MASTER_KEY_FILE` and `EMAIL_SECRETS_MASTER_KEY_ID`.
+7. Run `docker compose pull`. Run `docker compose up -d`. The two provisioning services run first. They make the database, the role, and the Valkey user of the email service, and they register `email` in `audit.apps`.
+8. If the SMTP server needs a login, set `EMAIL_SMTP_USERNAME`, run `docker compose run --rm -T email secrets put smtp/password < <file>`, and run `docker compose restart email`.
+9. Make the sender rule and the template with a token that has the role `email:admin`.
+10. Examine the states with `docker compose ps`. The service `email` shows `healthy`.
+
+### Roll back to v0.8.0
+
+1. Remove `email` from `CONSTELLATION_SERVICES` and from `VALKEY_SCRIPTING_SERVICES` in `.env`. Remove the email variables from `.env`.
+2. Remove the entry `email` from `secrets/identity-clients.yaml`. Delete the key file `secrets/email-client-key.pem`. Restart identity with `docker compose restart identity`. Identity reads the clients file only at the start.
+3. As the admin user of Valkey, run `ACL DELUSER email` and `SREM audit.apps email`. Then run `ACL SAVE`. The Valkey user can otherwise still write to `audit.stream:email` and `events.stream:email`.
+4. Run `docker compose up -d --remove-orphans`.
+5. Keep the file `secrets/email-master-key` while the database `email` exists, because the stored secrets need it.
+6. Optional: to remove the data, drop the database `email` and the role `email` in PostgreSQL. Do a backup first. This step deletes the messages, the templates, the sender rules, and the stored SMTP password. To keep the data and block access, run `ALTER ROLE email NOLOGIN`.
 
 ## Upgrade from v0.7.0 to v0.8.0
 

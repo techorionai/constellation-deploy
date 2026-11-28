@@ -105,8 +105,9 @@ fi
 
 # 5. Each password, secret, token, and key in .env.example is a placeholder.
 # The variable name has the word PASSWORD, SECRET, TOKEN, or KEY between underscores.
-# Eight exact names hold no secret: IDENTITY_MASTER_KEY_FILE, EVENTS_CLIENT_KEY_FILE, AUDIT_CLIENT_KEY_FILE, and HELPDESK_CLIENT_KEY_FILE (paths),
-# IDENTITY_MASTER_KEY_ID, EVENTS_CLIENT_KEY_ID, AUDIT_CLIENT_KEY_ID, and HELPDESK_CLIENT_KEY_ID
+# 12 exact names hold no secret: IDENTITY_MASTER_KEY_FILE, EVENTS_CLIENT_KEY_FILE, AUDIT_CLIENT_KEY_FILE, HELPDESK_CLIENT_KEY_FILE,
+# EMAIL_CLIENT_KEY_FILE, and EMAIL_SECRETS_MASTER_KEY_FILE (paths), IDENTITY_MASTER_KEY_ID, EVENTS_CLIENT_KEY_ID,
+# AUDIT_CLIENT_KEY_ID, HELPDESK_CLIENT_KEY_ID, EMAIL_CLIENT_KEY_ID, and EMAIL_SECRETS_MASTER_KEY_ID
 # (identifiers). They can have any value. No other name is exempt.
 secret_re='^([A-Za-z0-9_]*_)?(PASSWORD|SECRET|TOKEN|KEY)(_[A-Za-z0-9_]*)?='
 if [ -f "$example_file" ]; then
@@ -114,7 +115,7 @@ if [ -f "$example_file" ]; then
     name="${line%%=*}"
     value="${line#*=}"
     case "$name" in
-      IDENTITY_MASTER_KEY_FILE | IDENTITY_MASTER_KEY_ID | EVENTS_CLIENT_KEY_FILE | EVENTS_CLIENT_KEY_ID | AUDIT_CLIENT_KEY_FILE | AUDIT_CLIENT_KEY_ID | HELPDESK_CLIENT_KEY_FILE | HELPDESK_CLIENT_KEY_ID) continue ;;
+      IDENTITY_MASTER_KEY_FILE | IDENTITY_MASTER_KEY_ID | EVENTS_CLIENT_KEY_FILE | EVENTS_CLIENT_KEY_ID | AUDIT_CLIENT_KEY_FILE | AUDIT_CLIENT_KEY_ID | HELPDESK_CLIENT_KEY_FILE | HELPDESK_CLIENT_KEY_ID | EMAIL_CLIENT_KEY_FILE | EMAIL_CLIENT_KEY_ID | EMAIL_SECRETS_MASTER_KEY_FILE | EMAIL_SECRETS_MASTER_KEY_ID) continue ;;
     esac
     if [ "$value" != "change-me" ]; then
       fail example-secret "$name"
@@ -166,6 +167,31 @@ if ! env -u AUDIT_STREAM_READER sh "$repo_root/provision/valkey.sh" --check-name
   fail provision-reader "the message for a reader that is not in the list does not name AUDIT_STREAM_READER"
 fi
 
+# U8 and U9: the list VALKEY_SCRIPTING_SERVICES. Each name must pass the name rule and be in the
+# service list. The check runs with no server.
+scripting_check() {
+  # $1 = value of VALKEY_SCRIPTING_SERVICES. $2 = service list. $3 = expected exit code.
+  local code
+  VALKEY_SCRIPTING_SERVICES="$1" sh "$repo_root/provision/valkey.sh" --check-names "$2" >/dev/null 2>&1
+  code=$?
+  if [ "$code" -ne "$3" ]; then
+    fail provision-scripting "VALKEY_SCRIPTING_SERVICES=$1 with $2 gave exit code $code"
+  fi
+}
+scripting_check '' identity,audit,email 1
+scripting_check '' identity,audit 0
+scripting_check identity identity,audit,email 1
+scripting_check email identity,audit,email 0
+scripting_check 'email,identity' identity,audit,email 0
+scripting_check crm identity,audit,email 1
+scripting_check Bad identity,audit,email 1
+scripting_check 'email,default' identity,audit,email,default 1
+scripting_check 'email,' identity,audit,email 1
+scripting_check 'a;drop' identity,audit,email 1
+if ! VALKEY_SCRIPTING_SERVICES=crm sh "$repo_root/provision/valkey.sh" --check-names identity,audit,email 2>&1 | grep -q VALKEY_SCRIPTING_SERVICES; then
+  fail provision-scripting "the message for a name that is not in the list does not name VALKEY_SCRIPTING_SERVICES"
+fi
+
 # 7. No shell file has a CR character.
 while IFS= read -r -d '' file; do
   if has_cr "$file"; then
@@ -187,11 +213,11 @@ done < <(find "$folder" -name '*.sh' -not -path '*/.git/*' -print0)
   check_no_whitespace TEST_PASSWORD "no-space-here" 2>/dev/null || exit 1
 ) || fail password-rules "provision/check-password.sh"
 
-# 9. Identity, events, and the helpdesk set the retention of the audit stream. Without it, the image default of
+# 9. Identity, events, the helpdesk, and the email service set the retention of the audit stream. Without it, the image default of
 # 168h applies and failed token requests can fill the Valkey memory. The check applies only
-# if the Compose file runs the identity image, the events image, or the helpdesk image.
+# if the Compose file runs the identity image, the events image, the helpdesk image, or the email image.
 if [ -f "$compose_file" ]; then
-  for pair in "constellation-identity:IDENTITY_RETENTION__AUDIT_STREAM__PERIOD" "constellation-events:EVENTS_RETENTION__AUDIT_STREAM__PERIOD" "constellation-helpdesk:HELPDESK_RETENTION__AUDIT_STREAM__PERIOD"; do
+  for pair in "constellation-identity:IDENTITY_RETENTION__AUDIT_STREAM__PERIOD" "constellation-events:EVENTS_RETENTION__AUDIT_STREAM__PERIOD" "constellation-helpdesk:HELPDESK_RETENTION__AUDIT_STREAM__PERIOD" "constellation-email:EMAIL_RETENTION__AUDIT_STREAM__PERIOD"; do
     img="${pair%%:*}"
     var="${pair#*:}"
     if grep -qE "image:.*/$img:" "$compose_file" && ! grep -qE "^[[:space:]]+$var:[[:space:]]*[^[:space:]]" "$compose_file"; then

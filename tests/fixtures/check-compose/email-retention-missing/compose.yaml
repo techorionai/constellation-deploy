@@ -1,0 +1,5 @@
+services:
+  email:
+    image: ghcr.io/techorionai/constellation-email:0.1.1
+    environment:
+      EMAIL_CLIENT__ID: email

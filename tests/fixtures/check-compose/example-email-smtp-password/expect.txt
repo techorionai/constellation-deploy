@@ -1,0 +1,1 @@
+ERROR: example-secret: EMAIL_SMTP_PASSWORD
