@@ -291,7 +291,7 @@ The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/t
 
 ## Email service
 
-The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.1.0`, the database `email`, and the Valkey user `email`. It publishes no host port. Callers are in the network `services`. The admin port `9090` is not published.
+The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.1.1`, the database `email`, and the Valkey user `email`. It publishes no host port. Callers are in the network `services`. The admin port `9090` is not published.
 
 The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` selects the provider with config only. This Compose install sets `EMAIL_PROVIDER=smtp`. A change of the provider is a change of config, not of code.
 
@@ -615,7 +615,7 @@ Identity `0.9.0` limits the denied token entries. See "Audit stream retention" a
 
 ## Upgrade from v0.8.0 to v0.9.0
 
-The release `v0.9.0` adds the email service `0.1.0` and the optional Mailpit profile. It changes the default of `POSTGRES_MAX_CONNECTIONS` from `250` to `300`. The email service is a fifth service role, and 5 times 50 is not lower than 250. Do these steps in this order:
+The release `v0.9.0` adds the email service `0.1.1` and the optional Mailpit profile. It changes the default of `POSTGRES_MAX_CONNECTIONS` from `250` to `300`. The email service is a fifth service role, and 5 times 50 is not lower than 250. Do these steps in this order:
 
 1. Make a backup of the databases and of the folder `secrets/`.
 2. Get the files of the release `v0.9.0`.
