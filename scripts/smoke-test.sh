@@ -1979,9 +1979,16 @@ test_email_secret() {
 # port on 127.0.0.1 by default. The Mailpit port is on 127.0.0.1. Mailpit is on the network "mail"
 # only, so the container postgres on the network "services" cannot reach it.
 test_email_ports() {
-  local mapping
-  mapping="$(dc port email 8080 2>/dev/null | tr -d '\r' | head -n 1)"
-  if [ -n "$mapping" ]; then
+  local mapping cid
+  # Read the bindings from the container. The output of `dc port` for a port that is not
+  # published changes between Docker Compose versions (for example "invalid IP:0").
+  cid="$(dc ps -q email | tr -d '\r' | head -n 1)"
+  if [ -z "$cid" ]; then
+    echo "the email container does not exist"
+    return 1
+  fi
+  mapping="$(docker inspect -f '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{$p}}={{.HostIp}}:{{.HostPort}} {{end}}{{end}}' "$cid" | tr -d '\r')"
+  if [ -n "${mapping// /}" ]; then
     echo "the base install publishes the email port: $mapping"
     return 1
   fi
