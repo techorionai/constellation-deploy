@@ -51,6 +51,8 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | -------- | ------- | --- |
 | `CONSTELLATION_SERVICES` | empty | Names of the platform services. Comma-separated. |
 | `VALKEY_SCRIPTING_SERVICES` | empty | Names of the services that can run `EVAL` and `EVALSHA` on their own Valkey keys. Each name must be in `CONSTELLATION_SERVICES`. The email service needs it. See "Email service". |
+| `EVENT_STREAM_CONSUMERS` | `events:*` | The services that consume event streams. Each item is `<svc>:<app>`. A comma separates the items. `<app>` can be `*`. See "Event stream ACL". |
+| `EVENT_STREAM_READERS` | `helpdesk:identity,email:identity` | The services that read an event stream with `XRANGE` and `XINFO STREAM` only. Each item is `<svc>:<app>`. See "Event stream ACL". |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD` | `postgres`, none | PostgreSQL admin. |
 | `POSTGRES_MAX_CONNECTIONS` | `300` | `max_connections` of PostgreSQL. |
 | `VALKEY_ADMIN_PASSWORD` | none | Password of the Valkey `default` (admin) user. |
@@ -134,7 +136,7 @@ Limit: Loki, Tempo, Prometheus, and the collector have no authentication. A plat
 
 ## Identity
 
-The service `identity` is the identity provider of the platform. It uses the image `ghcr.io/techorionai/constellation-identity:0.9.1`. It uses the database `identity` and the Valkey user `identity` that the provisioning services make from the name `identity` in `CONSTELLATION_SERVICES`.
+The service `identity` is the identity provider of the platform. It uses the image `ghcr.io/techorionai/constellation-identity:0.10.0`. It uses the database `identity` and the Valkey user `identity` that the provisioning services make from the name `identity` in `CONSTELLATION_SERVICES`.
 
 ### Master key
 
@@ -250,7 +252,7 @@ The command prints the link and deletes the earlier unused links. Run it again t
 
 ## Events service
 
-The service `events` is the events service of the platform. It uses the image `ghcr.io/techorionai/constellation-events:0.3.0`, the database `events`, and the Valkey user `events`. It has no published port. Only services on the network `services` call it. Its admin port `9090` is not published.
+The service `events` is the events service of the platform. It uses the image `ghcr.io/techorionai/constellation-events:0.3.1`, the database `events`, and the Valkey user `events`. It has no published port. Only services on the network `services` call it. Its admin port `9090` is not published.
 
 - The events service is the first service client in Compose. It gets tokens from identity with a client key (see "Service clients"). It reads the private key as the Compose secret `events_client_key` from the file `EVENTS_CLIENT_KEY_FILE`.
 - It starts after identity is healthy. It is ready only after it publishes its manifest to identity with a client credentials token. If `readyz` does not give 200, examine `EVENTS_CLIENT_KEY_ID` and the clients file first.
@@ -300,22 +302,25 @@ The network `services` has external access, so the events service can send to a 
 
 ## Event stream ACL
 
-`provision-valkey` gives each Valkey user two selectors for the event streams. The text is the same as `streams/valkey.ACLSelectors` of `constellation-platform-go`.
+`provision-valkey` gives each Valkey user the selectors for the event streams. The rule is per service. The text is the same as `streams/valkey.ACLSelectors` of `constellation-platform-go` `v0.17.0`. The order is producer, consumer, reader.
 
-- `(~events.stream:<svc> +xadd +xtrim)` lets a service write and trim only its own stream.
-- `(~events.stream:* +xreadgroup +xack +xautoclaim +xpending +xinfo|groups +xinfo|stream +xinfo|consumers +xgroup|create +xgroup|createconsumer +xgroup|delconsumer +xrange)` lets a service read events, acknowledge them, and manage its consumers on each stream.
+- Producer: `(~events.stream:<svc> +xadd +xtrim)`. Each service gets it. It lets a service write and trim only its own stream.
+- Consumer: `(~events.stream:<app> +xreadgroup +xack +xautoclaim +xpending +xinfo|groups +xinfo|stream +xinfo|consumers +xgroup|create +xgroup|createconsumer +xgroup|delconsumer +xrange)`. A service gets it only for the streams that it consumes. The setting `EVENT_STREAM_CONSUMERS` gives them. The default is `events:*`. Only the events service consumes event streams, so only the user `events` has consumer group commands, on all event streams.
+- Reader: `(%R~events.stream:<app> +xrange +xinfo|stream)`. The key access is read only. The setting `EVENT_STREAM_READERS` gives them. The default is `helpdesk:identity,email:identity`. The revocation listener of the helpdesk and the email service reads `events.stream:identity` with `XINFO STREAM` and `XRANGE` only. It uses no consumer group.
 
-All service users get the selectors, also `identity` and `events`. A service writes events only through its own outbox, so its own stream is the only write target.
+A selector has all the key patterns of its kind, sorted, with no duplicates. The pattern `events.stream:*` replaces the other consumer patterns. A reader app that a consumer pattern covers is not in the reader selector. A selector with no pattern is not in the rule.
+
+The 2 settings have items of the form `<svc>:<app>`. A comma separates the items. Each name must match the name rule of a service. The app `*` is valid for a consumer only. An unset or empty value gives the default. The script skips each default item whose service is not in `CONSTELLATION_SERVICES`, so a partial install works. For a value that you set, each service must be in `CONSTELLATION_SERVICES`. If not, `provision-valkey` stops with an error that names the variable. A custom consumer of event streams needs an item in `EVENT_STREAM_CONSUMERS`. Keep `events:*` in the value, because a value that you set replaces the default. `XINFO STREAM` also permits the `FULL` form. It shows group names, consumer names, and pending entry IDs. The ACL cannot limit this argument.
 
 The stream key prefix is `events.stream:`. It has a dot. A service name cannot have a dot, so the pattern `<svc>:*` of the root rule never matches a stream key.
 
-Limit: the ACL cannot isolate consumer groups. A service can acknowledge or claim the messages of the group of another service on any stream. It can delete a consumer of another group, and the pending entries of that consumer go away. It can make a group, or an empty stream with `MKSTREAM`. It cannot write or trim the stream of another app, and it cannot delete a stream.
+Limit: the ACL cannot limit the group name, because it is an argument and not a key. A service that has consumer group commands on a stream can touch each group on that stream. It can acknowledge or claim the messages of the group of another service, and delete a consumer of another group. Thus only the services that consume a stream get these commands on it. With the default settings, only the events service has them on event streams. No service can write or trim the stream of another app, and no service can delete a stream.
 
 An existing install gets the selectors after `docker compose run --rm provision-valkey`.
 
 ## Audit service
 
-The service `audit` is the audit service of the platform. It uses the image `ghcr.io/techorionai/constellation-audit:0.2.0`, the database `audit`, and the Valkey user `audit`. It has no published port. Only services on the network `services` call it. Its API port `8080` and its admin port `9090` are not published.
+The service `audit` is the audit service of the platform. It uses the image `ghcr.io/techorionai/constellation-audit:0.2.1`, the database `audit`, and the Valkey user `audit`. It has no published port. Only services on the network `services` call it. Its API port `8080` and its admin port `9090` are not published.
 
 - It is a service client with no role. It reads the private key as the Compose secret `audit_client_key` from the file `AUDIT_CLIENT_KEY_FILE`. It is ready only after it publishes its manifest to identity. If `readyz` does not give 200, examine `AUDIT_CLIENT_KEY_ID` and the clients file first.
 - The manifest of the audit service has the role `reader`. Identity makes the role `audit:reader`, which gives the permission `audit:log:read`. Give this role to the person or the service that searches and exports audit entries.
@@ -325,7 +330,7 @@ The service `audit` is the audit service of the platform. It uses the image `ghc
 
 ## Helpdesk service
 
-The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/techorionai/constellation-helpdesk:0.2.0`, the database `helpdesk`, and the Valkey user `helpdesk`. It publishes its API port `8080` as `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}`. The admin port `9090` is not published.
+The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/techorionai/constellation-helpdesk:0.3.0`, the database `helpdesk`, and the Valkey user `helpdesk`. It publishes its API port `8080` as `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}`. The admin port `9090` is not published.
 
 - The helpdesk is a service client, as the events service is (see "Service clients"). Make its key with `bash scripts/new-service-client.sh helpdesk events:producer`. The role `events:producer` lets the helpdesk register its event types. The helpdesk reads the private key as the Compose secret `helpdesk_client_key` from the file `HELPDESK_CLIENT_KEY_FILE`.
 - It starts after identity and events are healthy. It is ready only after it publishes its event types and its manifest to the events service. If `readyz` does not give 200, examine `HELPDESK_CLIENT_KEY_ID` and the clients file first.
@@ -343,7 +348,7 @@ The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/t
 
 ## Email service
 
-The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.3.0`, the database `email`, and the Valkey user `email`. It publishes no host port. The override file `compose.ses.yaml` publishes `${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}` for the SES notification endpoint (see "SES provider"). Callers are in the network `services`. The service is also on the network `mail`, which it shares only with Mailpit. The admin port `9090` is not published.
+The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.4.0`, the database `email`, and the Valkey user `email`. It publishes no host port. The override file `compose.ses.yaml` publishes `${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}` for the SES notification endpoint (see "SES provider"). Callers are in the network `services`. The service is also on the network `mail`, which it shares only with Mailpit. The admin port `9090` is not published.
 
 The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` selects the provider with config only. The default is `EMAIL_PROVIDER=smtp`. The providers are `smtp` and `ses`. A change of the provider is a change of config, not of code (see "Select the email provider"). `compose.yaml` requires no variable of one provider, so `docker compose config` works for both providers. The email service checks the variables of the selected provider at start and names a missing variable.
 
@@ -609,7 +614,7 @@ Backup: keep a copy of the folder `secrets/`. It has the master key of identity,
 Two one-shot services make the objects. They are idempotent. A second run gives the same result.
 
 - `provision-postgres` makes the role `<svc>` and the database `<svc>` with the role as owner. It removes the `CONNECT` permission of `PUBLIC` and gives it to the role. A service cannot connect to the database of another service. The script also removes `CONNECT` and `TEMP` of `PUBLIC` on the databases `postgres` and `template1`, and it sets `CONNECTION LIMIT` of each role to `SERVICE_DB_CONNECTION_LIMIT`.
-- `provision-valkey` makes the ACL user `<svc>`. The user can use the keys `<svc>:*` and the commands `+@all -@admin -@dangerous -@scripting -function -scan -randomkey -dbsize -memory`. A service in `VALKEY_SCRIPTING_SERVICES` also gets `+eval +evalsha` (see "Email service"). Valkey does not filter `SCAN`, `RANDOMKEY`, `DBSIZE`, and `MEMORY` by key pattern, so they would show the key names of other services. A script (`EVAL`) can block Valkey for all services, so only the services in `VALKEY_SCRIPTING_SERVICES` can run one. The risk is accepted for the email service: a script of the email user that loops for ever makes Valkey answer `BUSY` to all users after 5 seconds, and the user `email` cannot stop it. To recover, run `SCRIPT KILL` with the admin user. If the script wrote a key, `SCRIPT KILL` gives `UNKILLABLE`. Then run `SHUTDOWN NOSAVE` with the admin user and start Valkey again. Valkey loses the writes after the last save. An attacker needs the Valkey password of the email service or code execution in its container. Each user also has two selectors for the event streams (see "Event stream ACL") and one selector for the audit streams (see "Audit stream ACL"). The reader user has two more. The script registers each service in the set `audit.apps` (see "Audit stream ACL"). The script saves the users to the ACL file in the `valkey-data` volume, so they stay after a restart. The ACL file has the SHA-256 hash of each password, not the password. When you delete a name from `CONSTELLATION_SERVICES`, `provision-valkey` deletes it from `audit.apps`. The ACL user of the name stays.
+- `provision-valkey` makes the ACL user `<svc>`. The user can use the keys `<svc>:*` and the commands `+@all -@admin -@dangerous -@scripting -function -scan -randomkey -dbsize -memory`. A service in `VALKEY_SCRIPTING_SERVICES` also gets `+eval +evalsha` (see "Email service"). Valkey does not filter `SCAN`, `RANDOMKEY`, `DBSIZE`, and `MEMORY` by key pattern, so they would show the key names of other services. A script (`EVAL`) can block Valkey for all services, so only the services in `VALKEY_SCRIPTING_SERVICES` can run one. The risk is accepted for the email service: a script of the email user that loops for ever makes Valkey answer `BUSY` to all users after 5 seconds, and the user `email` cannot stop it. To recover, run `SCRIPT KILL` with the admin user. If the script wrote a key, `SCRIPT KILL` gives `UNKILLABLE`. Then run `SHUTDOWN NOSAVE` with the admin user and start Valkey again. Valkey loses the writes after the last save. An attacker needs the Valkey password of the email service or code execution in its container. Each user also has the selectors for the event streams (see "Event stream ACL") and one selector for the audit streams (see "Audit stream ACL"). The reader user has two more. The script registers each service in the set `audit.apps` (see "Audit stream ACL"). The script saves the users to the ACL file in the `valkey-data` volume, so they stay after a restart. The ACL file has the SHA-256 hash of each password, not the password. When you delete a name from `CONSTELLATION_SERVICES`, `provision-valkey` deletes it from `audit.apps`. The ACL user of the name stays.
 
 The scripts do not print passwords, and they do not put passwords on a command line. The scripts reject the placeholder `change-me`, a password with fewer than 12 characters, and a Valkey password with white space, before they change anything. Services connect to PostgreSQL directly. Do not put a pooler in transaction mode between them, because it breaks the advisory locks of the migrations.
 
@@ -738,6 +743,8 @@ Check 3 reads the published ports of `compose.yaml` alone and of `compose.yaml` 
 
 Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the 14 exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, `AUDIT_CLIENT_KEY_ID`, `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID`, `EVENTS_SECRETS_MASTER_KEY_FILE`, and `EVENTS_SECRETS_MASTER_KEY_ID` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
 
+The smoke test also checks the revocation of a personal API token. It makes a user and a token in the identity database. The client `smoke_identity_admin` has the role `identity:admin` and revokes the token. The test checks that the helpdesk and the email service refuse the token within 5 s of the revoke, and that the user `email` has no consumer group command on `events.stream:identity`. The key of the client stays on the host.
+
 The smoke test starts the profile `webhook-receiver`. The receiver is the image `mendhak/http-https-echo`, pinned with a digest, on the internal network `webhooks`. `tests/smoke.env` allows private targets and HTTP for the smoke install only, so the events service can send to the receiver. The test sends a real webhook, checks its signature, the audit entry, a permission failure, and the refusal of a metadata address.
 
 Run `scripts/smoke-test.sh` directly on the host, not under `act`. A relative bind mount does not work under `act` with a Docker Desktop host. The script uses the project name `constellation-smoke` and the values of `tests/smoke.env`. The values in this file are for tests only. The script removes its containers and volumes at the end.
@@ -806,6 +813,24 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.12.0 to v0.13.0
+
+The release `v0.13.0` changes the images of identity (`0.9.1` to `0.10.0`), events (`0.3.0` to `0.3.1`), audit (`0.2.0` to `0.2.1`), helpdesk (`0.2.0` to `0.3.0`), and email (`0.3.0` to `0.4.0`). The 5 images use `constellation-platform-go` `v0.17.0`. Do these steps in this order:
+
+1. Get the files of the release `v0.13.0`.
+2. Run `docker compose run --rm provision-valkey` before the new images start. It replaces the shared stream selector with the per-service rule (see "Event stream ACL"). The old images also work with the per-service rule. If you have a custom consumer of event streams, add it to `EVENT_STREAM_CONSUMERS` first, and keep `events:*` in the value.
+3. If you use your own Compose override for identity, add `IDENTITY_EVENTS__URL` (for example `http://events:8080`). For an `http` URL, add `IDENTITY_EVENTS__ALLOW_INSECURE_HTTP=true`. The identity image `0.10.0` does not start without `IDENTITY_EVENTS__URL`. The file `compose.yaml` of the release sets both.
+4. Run `docker compose pull` and `docker compose up -d`. Identity adds the outbox table at startup. It registers the event type `identity.api_token.revoked` with the events service in the background. Registration retries until the events service is ready.
+
+After the upgrade, the helpdesk and the email service refuse a revoked personal API token within seconds, not after the cache time of 30 s. The poll interval of the listener is 1 s. The settings `HELPDESK_AUTH__INTROSPECT__REVOCATION__POLL_INTERVAL` and `EMAIL_AUTH__INTROSPECT__REVOCATION__POLL_INTERVAL` keep the defaults in Compose.
+
+### Roll back to v0.12.0
+
+1. Check out the release `v0.12.0`. It has the images identity `0.9.1`, events `0.3.0`, audit `0.2.0`, helpdesk `0.2.0`, and email `0.3.0`. The identity image ignores the 2 new variables.
+2. Run `docker compose up -d`.
+3. The outbox table of identity stays (expand only). The old image ignores it.
+4. The per-service stream ACL stays. The old images do not need the shared selector.
 
 ## Upgrade from v0.11.0 to v0.12.0
 
