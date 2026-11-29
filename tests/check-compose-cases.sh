@@ -64,52 +64,133 @@ while IFS= read -r -d '' file; do
   fi
 done < <(cd "$repo_root" && git ls-files -z '*.sh')
 
-# U1: an env file with no EMAIL_SMTP_HOST stops docker compose config. The error names the variable.
+# Helper for the email provider cases. It prints the output of docker compose config for an env file.
+email_config() {
+  (cd "$repo_root" && \
+    HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
+    EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
+    docker compose --env-file "$1" config 2>&1)
+}
+
+# Plan 016 D3: the configuration selects the provider. An env file with no SMTP variable does not stop
+# docker compose config when EMAIL_PROVIDER=ses. An env file with no SES variable does not stop it when
+# EMAIL_PROVIDER=smtp.
 tmp="$(mktemp -d)"
-grep -v '^EMAIL_SMTP_HOST=' "$repo_root/tests/smoke.env" > "$tmp/env"
-u1_output="$(cd "$repo_root" && \
-  HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-  EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
-  docker compose --env-file "$tmp/env" config 2>&1)"
-u1_code=$?
-if [ "$u1_code" -ne 0 ] && printf '%s\n' "$u1_output" | grep -qF 'EMAIL_SMTP_HOST'; then
-  echo "ok: U1: no EMAIL_SMTP_HOST stops docker compose config"
+grep -vE '^(EMAIL_PROVIDER|EMAIL_SMTP_[A-Z_]*)=' "$repo_root/tests/smoke.env" > "$tmp/ses.env"
+printf 'EMAIL_PROVIDER=ses\nEMAIL_SES_REGION=eu-west-1\nEMAIL_SES_SNS_TOPIC_ARNS=arn:aws:sns:eu-west-1:111122223333:t\n' >> "$tmp/ses.env"
+if out="$(email_config "$tmp/ses.env")" && printf '%s\n' "$out" | grep -qF 'EMAIL_PROVIDER: ses'; then
+  echo "ok: 016-D3 provider ses: docker compose config works with no SMTP variable"
 else
-  echo "FAIL: U1: expected a failure that names EMAIL_SMTP_HOST, got exit code $u1_code"
-  echo "$u1_output"
+  echo "FAIL: 016-D3 provider ses: docker compose config fails with no SMTP variable"
+  echo "$out"
+  failed=1
+fi
+grep -vE '^(EMAIL_PROVIDER|EMAIL_SES_[A-Z_]*)=' "$repo_root/tests/smoke.env" > "$tmp/smtp.env"
+if out="$(email_config "$tmp/smtp.env")" && printf '%s\n' "$out" | grep -qF 'EMAIL_PROVIDER: smtp'; then
+  echo "ok: 016-D3 provider smtp: docker compose config works with no SES variable"
+else
+  echo "FAIL: 016-D3 provider smtp: docker compose config fails with no SES variable"
+  echo "$out"
   failed=1
 fi
 rm -rf "$tmp"
 tmp=""
 
-# U3 and U6: an env file with no HELPDESK_PUBLIC_BASE_URL stops docker compose config. The error names the variable.
+# Plan 016 U3: the 7 SES names of .env map to the config names of the email service. No emulator variable.
+tmp="$(mktemp -d)"
+cp "$repo_root/tests/smoke.env" "$tmp/env"
+{
+  printf 'EMAIL_PROVIDER=ses\nEMAIL_SES_REGION=eu-west-1\nEMAIL_SES_CONFIGURATION_SET=cs1\n'
+  printf 'EMAIL_SES_SNS_TOPIC_ARNS=arn:aws:sns:eu-west-1:111122223333:t\nEMAIL_SES_MAX_MESSAGE_BYTES=5242880\n'
+  printf 'EMAIL_SES_SNS_MAX_AGE=2h\nEMAIL_PROVIDER_NOTIFICATIONS_RETENTION=96h\nEMAIL_SES_ACCESS_KEY_ID=AKIAEXAMPLE\n'
+} >> "$tmp/env"
+# The later line of an env file wins.
+u3_output="$(email_config "$tmp/env")"
+u3_ok=1
+for pair in 'EMAIL_PROVIDER: ses' 'EMAIL_SES__REGION: eu-west-1' 'EMAIL_SES__CONFIGURATION_SET: cs1' \
+  'EMAIL_SES__SNS__TOPIC_ARNS: arn:aws:sns:eu-west-1:111122223333:t' 'EMAIL_SES__MAX_MESSAGE_BYTES: "5242880"' \
+  'EMAIL_SES__SNS__MAX_AGE: 2h' 'EMAIL_RETENTION__PROVIDER_NOTIFICATIONS__PERIOD: 96h' 'EMAIL_SES__ACCESS_KEY_ID: AKIAEXAMPLE'; do
+  printf '%s\n' "$u3_output" | grep -qF "$pair" || { echo "FAIL: 016-U3: missing $pair"; u3_ok=0; }
+done
+if printf '%s\n' "$u3_output" | grep -qE 'EMAIL_SES__(ENDPOINT|ALLOW_INSECURE)'; then
+  echo "FAIL: 016-U3: the email service has an emulator variable"
+  u3_ok=0
+fi
+if [ "$u3_ok" -eq 1 ]; then
+  echo "ok: 016-U3: SES variables map to config names"
+else
+  failed=1
+fi
+rm -rf "$tmp"
+tmp=""
+
+# Plan 016 U4: EMAIL_TRUSTED_PROXIES maps to EMAIL_HTTP__TRUSTED_PROXIES.
+tmp="$(mktemp -d)"
+cp "$repo_root/tests/smoke.env" "$tmp/env"
+printf 'EMAIL_TRUSTED_PROXIES=172.16.0.0/12\n' >> "$tmp/env"
+if email_config "$tmp/env" | grep -qF 'EMAIL_HTTP__TRUSTED_PROXIES: 172.16.0.0/12'; then
+  echo "ok: 016-U4: trusted proxies map"
+else
+  echo "FAIL: 016-U4: EMAIL_HTTP__TRUSTED_PROXIES has no value"
+  failed=1
+fi
+rm -rf "$tmp"
+tmp=""
+
+# Plan 016 D1: the base file publishes no email port. The override file compose.ses.yaml publishes it
+# with the host IP 127.0.0.1 by default.
+tmp="$(mktemp -d)"
+grep -vE '^EMAIL_(BIND|PORT)=' "$repo_root/tests/smoke.env" > "$tmp/env"
+# Print the lines of the service email in the output of docker compose config.
+email_block() {
+  awk '/^  email:/ {in_email = 1; print; next} /^  [a-z]/ {in_email = 0} in_email {print}'
+}
+email_ses_config() {
+  (cd "$repo_root" && \
+    HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
+    EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
+    docker compose --env-file "$1" -f compose.yaml -f compose.ses.yaml config 2>&1)
+}
+if email_config "$tmp/env" | email_block | grep -q 'host_ip'; then
+  echo "FAIL: 016-D1: compose.yaml publishes a port for the email service"
+  failed=1
+elif ! email_ses_config "$tmp/env" | email_block | grep -qF 'host_ip: 127.0.0.1'; then
+  echo "FAIL: 016-D1: compose.ses.yaml does not publish the email port on 127.0.0.1"
+  failed=1
+else
+  echo "ok: 016-D1: only compose.ses.yaml publishes the email port, on 127.0.0.1"
+fi
+rm -rf "$tmp"
+tmp=""
+
+# Helpdesk base URL: an env file with no HELPDESK_PUBLIC_BASE_URL stops docker compose config. The error names the variable.
 tmp="$(mktemp -d)"
 grep -v '^HELPDESK_PUBLIC_BASE_URL=' "$repo_root/tests/smoke.env" > "$tmp/env"
-u3_output="$(cd "$repo_root" && \
+helpdesk_output="$(cd "$repo_root" && \
   HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
   EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
   docker compose --env-file "$tmp/env" config 2>&1)"
-u3_code=$?
-if [ "$u3_code" -ne 0 ] && printf '%s\n' "$u3_output" | grep -qF 'HELPDESK_PUBLIC_BASE_URL'; then
-  echo "ok: U3: no HELPDESK_PUBLIC_BASE_URL stops docker compose config"
+helpdesk_code=$?
+if [ "$helpdesk_code" -ne 0 ] && printf '%s\n' "$helpdesk_output" | grep -qF 'HELPDESK_PUBLIC_BASE_URL'; then
+  echo "ok: helpdesk base URL: no HELPDESK_PUBLIC_BASE_URL stops docker compose config"
 else
-  echo "FAIL: U3: expected a failure that names HELPDESK_PUBLIC_BASE_URL, got exit code $u3_code"
-  echo "$u3_output"
+  echo "FAIL: helpdesk base URL: expected a failure that names HELPDESK_PUBLIC_BASE_URL, got exit code $helpdesk_code"
+  echo "$helpdesk_output"
   failed=1
 fi
 rm -rf "$tmp"
 tmp=""
 
-# U5 and U7: an env file with no POSTGRES_MAX_CONNECTIONS gives the default max_connections=300.
+# Default max_connections: an env file with no POSTGRES_MAX_CONNECTIONS gives the default max_connections=300.
 tmp="$(mktemp -d)"
 grep -v '^POSTGRES_MAX_CONNECTIONS=' "$repo_root/tests/smoke.env" > "$tmp/env"
 if (cd "$repo_root" && CONSTELLATION_ENV_FILE="$tmp/env" \
   HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
   EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
   docker compose --env-file "$tmp/env" config 2>&1) | grep -qF 'max_connections=300'; then
-  echo "ok: U5: default max_connections"
+  echo "ok: default max_connections"
 else
-  echo "FAIL: U5: the default of POSTGRES_MAX_CONNECTIONS is not 300"
+  echo "FAIL: default max_connections: the default of POSTGRES_MAX_CONNECTIONS is not 300"
   failed=1
 fi
 rm -rf "$tmp"

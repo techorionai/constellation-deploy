@@ -34,7 +34,7 @@
 
    Then set the owner of the key as the script prints (`sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem`). On Docker Desktop, use the fallback in "Service clients".
 
-   Also set `EMAIL_SMTP_HOST` in `.env` to the host of your SMTP server. The value `change-me` makes each send fail (see "Email service"). For a local test, use Mailpit (see "Mailpit").
+   Also set `EMAIL_SMTP_HOST` in `.env` to the host of your SMTP server, or select the SES provider (see "Select the email provider"). The value `change-me` makes each send fail (see "Email service"). For a local test, use Mailpit (see "Mailpit").
 
 6. Start the base: `docker compose up -d`.
 7. Examine the states: `docker compose ps`. The services `postgres`, `valkey`, `prometheus`, `grafana`, `identity`, `events`, `audit`, `helpdesk`, and `email` show `healthy`. With the profile `mailpit`, the service `mailpit` also shows `healthy`. The collector, Loki, and Tempo show `running`, because their images have no shell for a health check. The services `provision-postgres` and `provision-valkey` show `exited (0)`.
@@ -77,8 +77,13 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | `EMAIL_DB_PASSWORD`, `EMAIL_DB_PASSWORD_URLENCODED`, `EMAIL_VALKEY_PASSWORD` | none | Database and Valkey passwords of the email service. The second value is the URL-encoded form of the first. |
 | `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID` | none | Path of the client key file of the email service on the host, and the ID of the key. The ID is not a secret. |
 | `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID` | none | Path of the master key file of the email service on the host, and the ID of the key. The ID is not a secret. |
-| `EMAIL_PROVIDER` | none | The provider of the email service. The value `smtp` selects the SMTP adapter. See "Email service". |
-| `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_TLS` | none | Host, port, and TLS mode of the SMTP server. The TLS mode is `starttls`, `implicit`, or `none`. |
+| `EMAIL_PROVIDER` | `smtp` | The provider of the email service: `smtp` or `ses`. See "Select the email provider". |
+| `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_TLS` | empty, `587`, `starttls` | Host, port, and TLS mode of the SMTP server. The TLS mode is `starttls`, `implicit`, or `none`. Only the provider `smtp` uses them. The host is necessary for this provider. |
+| `EMAIL_SES_REGION`, `EMAIL_SES_SNS_TOPIC_ARNS`, `EMAIL_SES_CONFIGURATION_SET` | empty | The SES region, the SNS topic ARNs (1 to 10), and the optional configuration set. Only the provider `ses` uses them. The region and the topic ARNs are necessary for this provider. |
+| `EMAIL_SES_MAX_MESSAGE_BYTES`, `EMAIL_SES_SNS_MAX_AGE`, `EMAIL_PROVIDER_NOTIFICATIONS_RETENTION` | empty | The size limit of a message (image default 10 MiB), the age limit of a notification (image default `1h`), and the retention of the stored notifications (image default `72h`, more than the age limit). |
+| `EMAIL_SES_ACCESS_KEY_ID` | empty | The ID of a static AWS key. An empty value gives the default AWS credential chain. See "SES provider". |
+| `EMAIL_BIND`, `EMAIL_PORT` | `127.0.0.1`, `8082` | Host IP and host port of the email service for the SES notification endpoint. Only the override file `compose.ses.yaml` publishes them (see "SES provider"). Keep `EMAIL_BIND` on `127.0.0.1`. A TLS reverse proxy on the same host connects to `127.0.0.1`. |
+| `EMAIL_TRUSTED_PROXIES` | empty | CIDR list of the reverse proxies in front of the email service. |
 | `EMAIL_SMTP_ALLOW_INSECURE` | `false` | The value `true` allows `EMAIL_SMTP_TLS=none`. Use it only for Mailpit. |
 | `EMAIL_SMTP_USERNAME` | empty | User name for the SMTP server. An empty value sends with no auth. |
 | `EMAIL_SMTP_HELO_NAME`, `EMAIL_SMTP_TIMEOUT` | empty, `30s` | HELO name and time limit of the SMTP adapter. An empty HELO name gives the image default. |
@@ -105,7 +110,7 @@ Grafana does not send requests to third parties. The news feed, Gravatar, the pl
 
 ## Ports
 
-Grafana, identity, the helpdesk, and Mailpit (profile `mailpit`) publish a host port. Grafana uses `${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}`. Identity uses `${IDENTITY_BIND:-127.0.0.1}:${IDENTITY_PORT:-8080}` for its public port. The helpdesk uses `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}` for its public port. MCP clients and API clients of a person must reach the helpdesk. Mailpit uses `${MAILPIT_BIND:-127.0.0.1}:${MAILPIT_PORT:-8025}` for its UI and API. The UI has no login, so keep the bind on `127.0.0.1`. The SMTP port `1025` of Mailpit and the email service are not published. To reach these services from other hosts, set the bind variable and put a TLS reverse proxy in front. Identity needs TLS for a host other than `localhost` (see "Identity"). TLS is out of scope for this repository.
+Grafana, identity, the helpdesk, and Mailpit (profile `mailpit`) publish a host port. The email service publishes a host port only with the override file `compose.ses.yaml` (see "SES provider"). Grafana uses `${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}`. Identity uses `${IDENTITY_BIND:-127.0.0.1}:${IDENTITY_PORT:-8080}` for its public port. The helpdesk uses `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}` for its public port. MCP clients and API clients of a person must reach the helpdesk. The override file `compose.ses.yaml` gives the email service `${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}` for the SES notification endpoint only. The static check 3 reads both files, so the default of `EMAIL_BIND` must stay `127.0.0.1`. Mailpit uses `${MAILPIT_BIND:-127.0.0.1}:${MAILPIT_PORT:-8025}` for its UI and API. The UI has no login, so keep the bind on `127.0.0.1`. The SMTP port `1025` of Mailpit and the admin port `9090` of the email service are not published. To reach these services from other hosts, set the bind variable and put a TLS reverse proxy in front. Identity needs TLS for a host other than `localhost` (see "Identity"). TLS is out of scope for this repository.
 
 Do not publish other ports. This includes the OTLP ports of the collector (4317 and 4318) and the admin port of each platform service (`:9090` with `/livez` and `/readyz`). A service in the `services` network reaches the collector at `http://otel-collector:4318`.
 
@@ -292,9 +297,9 @@ The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/t
 
 ## Email service
 
-The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.1.1`, the database `email`, and the Valkey user `email`. It publishes no host port. Callers are in the network `services`. The service is also on the network `mail`, which it shares only with Mailpit. The admin port `9090` is not published.
+The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.2.0`, the database `email`, and the Valkey user `email`. It publishes no host port. The override file `compose.ses.yaml` publishes `${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}` for the SES notification endpoint (see "SES provider"). Callers are in the network `services`. The service is also on the network `mail`, which it shares only with Mailpit. The admin port `9090` is not published.
 
-The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` selects the provider with config only. This Compose install sets `EMAIL_PROVIDER=smtp`. A change of the provider is a change of config, not of code: set `EMAIL_PROVIDER` and the variables of the new provider in `.env`, then run `docker compose up -d email`. The image `0.1.1` has only the provider `smtp`. A later image adds more providers.
+The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` selects the provider with config only. The default is `EMAIL_PROVIDER=smtp`. The providers are `smtp` and `ses`. A change of the provider is a change of config, not of code (see "Select the email provider"). `compose.yaml` requires no variable of one provider, so `docker compose config` works for both providers. The email service checks the variables of the selected provider at start and names a missing variable.
 
 - The email service is a service client (see "Service clients"). Make its key with `bash scripts/new-service-client.sh email events:producer`. The role `events:producer` lets the service register its 6 event types.
 - The audience of a token for the email service is `email`. A token of another audience gives 401. A token with too few scopes gives 403.
@@ -320,6 +325,94 @@ The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` s
 For a real SMTP server, use `EMAIL_SMTP_TLS=starttls` and port `587`, or `EMAIL_SMTP_TLS=implicit` and port `465`. The adapter sends the password with `PLAIN` and only on TLS. The image has the public CA certificates. A private CA is not supported in this release.
 
 If you keep `EMAIL_SMTP_HOST=change-me`, the service starts, but it cannot connect. The log shows the reason `connection_failed`. Each send retries for approximately 2 hours and then fails with `attempts_exhausted`. Set the host before the first send.
+
+### Select the email provider
+
+The variable `EMAIL_PROVIDER` selects the provider. `compose.yaml` does not require the variables of the other provider, so `docker compose config` works with `EMAIL_PROVIDER=smtp` and no SES variable, and with `EMAIL_PROVIDER=ses` and no SMTP variable. The static check 11 tests both cases.
+
+From `smtp` to `ses`:
+
+1. Do the steps 1 to 3 of "AWS setup steps".
+2. In `.env`, set `EMAIL_PROVIDER=ses`, `EMAIL_SES_REGION`, `EMAIL_SES_SNS_TOPIC_ARNS`, and `EMAIL_SES_CONFIGURATION_SET` if you use event publishing. Keep `EMAIL_BIND` on `127.0.0.1`. You can keep the SMTP values. The email service does not use them with the provider `ses`, and a switch back needs no new values.
+3. For a static key only: set `EMAIL_SES_ACCESS_KEY_ID` and put the secret (see "SES provider").
+4. Run `docker compose -f compose.yaml -f compose.ses.yaml up -d email`. The override file publishes the email port. Make sure that the service is healthy. To use the override file in each command, set `COMPOSE_FILE=compose.yaml:compose.ses.yaml` in your shell.
+5. Do the steps 5 to 7 of "AWS setup steps". Step 5 sets `EMAIL_TRUSTED_PROXIES` and restarts the email service.
+
+From `ses` to `smtp`:
+
+1. Set `EMAIL_PROVIDER=smtp`. Make sure that the SMTP values are correct.
+2. Run `docker compose up -d email`. Do not use the override file. The email service then has no published port.
+3. Remove the proxy route and the SNS subscription.
+
+After a switch to `smtp`, the notification endpoint gives 403 `notification_refused` to SNS. SNS retries and then drops the late notifications for the messages that SES sent. Thus these messages get no `delivered`, `bounced`, or `complained` state, and a bad address gets no automatic suppression. If this is important, wait for the SNS retry period before you remove the subscription.
+
+### SES provider
+
+With `EMAIL_PROVIDER=ses`, the email service sends through Amazon SES and gets the delivery, bounce, and complaint notifications from SNS. The service reads the SES variables only for this provider. The SES lines in `.env.example` are comments.
+
+| `.env` name | Config name | Use |
+| ----------- | ----------- | --- |
+| `EMAIL_SES_REGION` | `EMAIL_SES__REGION` | The AWS region. Necessary. |
+| `EMAIL_SES_CONFIGURATION_SET` | `EMAIL_SES__CONFIGURATION_SET` | The configuration set, if you use event publishing. |
+| `EMAIL_SES_SNS_TOPIC_ARNS` | `EMAIL_SES__SNS__TOPIC_ARNS` | The SNS topic ARNs that the endpoint accepts, 1 to 10. Necessary. |
+| `EMAIL_SES_MAX_MESSAGE_BYTES` | `EMAIL_SES__MAX_MESSAGE_BYTES` | The message size limit. The range is 4 MiB to 28 MiB. |
+| `EMAIL_SES_SNS_MAX_AGE` | `EMAIL_SES__SNS__MAX_AGE` | The age limit of a notification. The range is 5 minutes to 24 hours. |
+| `EMAIL_PROVIDER_NOTIFICATIONS_RETENTION` | `EMAIL_RETENTION__PROVIDER_NOTIFICATIONS__PERIOD` | The retention of stored notifications. It must be more than the age limit. Otherwise the service does not start. |
+| `EMAIL_SES_ACCESS_KEY_ID` | `EMAIL_SES__ACCESS_KEY_ID` | The ID of a static key. An empty value gives the default AWS credential chain. |
+| `EMAIL_TRUSTED_PROXIES` | `EMAIL_HTTP__TRUSTED_PROXIES` | The CIDR list of the reverse proxies. |
+| None | `EMAIL_SES__SECRET_ACCESS_KEY_SECRET` | The image default `ses/secret-access-key` is the name of the secret key in the secrets store. |
+
+`compose.yaml` does not pass `EMAIL_SES__ENDPOINT` and `EMAIL_SES__ALLOW_INSECURE`. They are for emulators only.
+
+AWS credentials. Do not write an AWS credential in `compose.yaml`, `compose.ses.yaml`, or `.env.example`. Static check 10 stops `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, and `AWS_PROFILE` in these 3 files. Prefer an IAM role. On EC2, the instance metadata needs IMDSv2 with a hop limit of 2, because the container is in a bridge network.
+
+Warning about the hop limit. With the hop limit 2, each container on the host can get the credentials of the instance role, not only the email service. A container with a flaw or a bad image can then call the SES operations that the role allows. Reduce the risk: give the role only `ses:SendEmail` and `ses:SendRawEmail`, with a `ses:FromAddress` condition where possible. Or block the address `169.254.169.254` for the other containers with a firewall rule on the host. Or use a static key from the secrets store, as the next paragraph shows. Run only images that you trust on this host. For a static key, set `EMAIL_SES_ACCESS_KEY_ID` in `.env`. Put the secret in the secrets store. The command reads it from standard input:
+
+```sh
+docker compose run --rm -T email secrets put ses/secret-access-key < ses-secret-access-key.txt
+rm ses-secret-access-key.txt
+docker compose restart email
+```
+
+The adapter reads the secret only at start, so restart the service after each change.
+
+IAM permission. Give the role or the user `ses:SendEmail` and `ses:SendRawEmail` on the ARN of the sender identity and on the ARN of the configuration set. See `https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html`.
+
+The notification endpoint. SNS must reach `POST /v1/provider-notifications/ses` over HTTPS. The override file `compose.ses.yaml` publishes the email port on `127.0.0.1`. Keep `EMAIL_BIND` on `127.0.0.1`. A TLS reverse proxy on the same host connects to `127.0.0.1`. If you set `EMAIL_BIND=0.0.0.0`, the email API is open to the network on plain HTTP, and Docker published ports go around host firewalls such as ufw. For a proxy in a container, attach the container to the network `services` and do not use the override file. Use a TLS reverse proxy of your own. Forward only this method and this path from the internet. Give no route to other paths and methods, because the other operations are for callers in the network. Set the body limit of the proxy to 512 KiB. The endpoint has no token. The service checks the signature of each notification and the topic ARN.
+
+Use an exact match for the path. A prefix match also forwards the other provider keys. This nginx example forwards only the one path and the one method:
+
+```nginx
+location = /v1/provider-notifications/ses {
+    limit_except POST { deny all; }
+    client_max_body_size 512k;
+    proxy_pass http://127.0.0.1:8082;
+    proxy_set_header X-Forwarded-For $remote_addr;
+}
+location / { return 404; }
+```
+
+The directive `proxy_set_header X-Forwarded-For $remote_addr` replaces a value that the client sends. With Caddy, use a `handle` block for the exact path with the matcher `method POST` and `request_body { max_size 512KB }`, and a `respond 404` for all other paths.
+
+Trusted proxies. Set `EMAIL_TRUSTED_PROXIES` to the /32 address of the proxy as the email service sees it. For a proxy on the host with the bind `127.0.0.1`, this is the gateway address of the network that the port mapping uses. Do not use the CIDR of the whole network, because a subnet CIDR trusts all containers on the network. The email service is on 2 networks (`services` and `mail`), so use the gateway of the correct network. Find the gateways with this command, and use `<gateway>/32`:
+
+```sh
+docker inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{$name}}={{$net.Gateway}} {{end}}' "$(docker compose ps -q email)"
+```
+
+Set `EMAIL_TRUSTED_PROXIES` only with the bind `127.0.0.1`. With another bind, each client connects from the gateway address and is then a trusted proxy. A client can then send a false `X-Forwarded-For` and get a new client address for each request. For a proxy in a container, use the /32 address of that container. Each trusted proxy must append the address of its peer to `X-Forwarded-For`. If you do not set it, the service sees the proxy address for all SNS requests. The service counts more than 5 refused requests in 10 seconds from one address and then gives 429. An attacker can then block all SNS deliveries.
+
+#### AWS setup steps
+
+1. Add the sender domain as an SES identity. Add the DKIM records. A new SES account is in the sandbox. It sends only to verified addresses until AWS gives production access. Ask for production access.
+2. Make an SNS topic. Set its attribute `SignatureVersion` to `2`. Give the topic a policy that lets SES publish to it (`sns:Publish` for the service principal `ses.amazonaws.com` with the source account).
+3. Give the IAM role or the IAM user the permission above.
+4. Do the steps 2 to 4 of "From `smtp` to `ses`".
+5. Add the proxy route. Find the gateway address (see "Trusted proxies"). Set `EMAIL_TRUSTED_PROXIES` in `.env`. The service reads the value only at start, so run `docker compose -f compose.yaml -f compose.ses.yaml up -d email` again. Make sure that the service is healthy before step 6.
+6. Make an HTTPS subscription to `https://<public host>/v1/provider-notifications/ses`. The email service sends the subscription confirmation. Make sure that the subscription status is not `PendingConfirmation`. Set an SNS delivery retry policy for the subscription.
+7. Select one notification form. Use a configuration set with an SNS event destination for `Delivery`, `Bounce`, and `Complaint`, or the identity notifications to the topic. Do not use the 2 forms.
+
+The smoke test uses SMTP with Mailpit. It does not use AWS. It checks that the base install publishes no email port, that the override file `compose.ses.yaml` publishes the port on `127.0.0.1`, and that the notification endpoint gives 403 `notification_refused` when the provider is `smtp`.
 
 ### Master key and SMTP password
 
@@ -361,7 +454,7 @@ Open the UI at `http://127.0.0.1:8025` to see each email that the service sent. 
 
 ### Upgrade and smoke test
 
-See "Upgrade from v0.8.0 to v0.9.0". The smoke test makes the clients `smoke_email` (role `email:sender`) and `smoke_email_admin` (role `email:admin`). The admin makes a sender rule and a template. The sender sends the template to Mailpit, and the test reads the message from the Mailpit API. Then it examines the audit entry, the 6 event types, the denied cases, the secrets store, and the logs (checks E1 to E13).
+See "Upgrade from v0.9.0 to v0.10.0". The smoke test makes the clients `smoke_email` (role `email:sender`) and `smoke_email_admin` (role `email:admin`). The admin makes a sender rule and a template. The sender sends the template to Mailpit, and the test reads the message from the Mailpit API. Then it examines the audit entry, the 6 event types, the denied cases, the secrets store, and the logs (checks E1 to E14).
 
 ## Audit stream retention
 
@@ -547,6 +640,8 @@ bash tests/new-service-client-cases.sh  # Tests of scripts/new-service-client.sh
 bash scripts/smoke-test.sh           # Live containers. Takes some minutes.
 ```
 
+Check 3 reads the published ports of `compose.yaml` alone and of `compose.yaml` with `compose.ses.yaml`. Check 10 stops an AWS credential variable in `compose.yaml`, `compose.ses.yaml`, and `.env.example`. Check 11 runs `docker compose config` for the provider `smtp` with no SES variable, and for the provider `ses` with no SMTP variable.
+
 Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the 12 exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, `AUDIT_CLIENT_KEY_ID`, `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, and `EMAIL_SECRETS_MASTER_KEY_ID` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
 
 Run `scripts/smoke-test.sh` directly on the host, not under `act`. A relative bind mount does not work under `act` with a Docker Desktop host. The script uses the project name `constellation-smoke` and the values of `tests/smoke.env`. The values in this file are for tests only. The script removes its containers and volumes at the end.
@@ -616,13 +711,31 @@ The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
 
+## Upgrade from v0.9.0 to v0.10.0
+
+The release `v0.10.0` changes the email image from `0.1.1` to `0.2.0`. The new image has the provider `ses`. It adds the variables `EMAIL_PROVIDER` (default `smtp`), the SES variables, `EMAIL_TRUSTED_PROXIES`, `EMAIL_BIND`, and `EMAIL_PORT`. `compose.yaml` no longer requires `EMAIL_PROVIDER`, `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, or `EMAIL_SMTP_TLS`. The base file publishes no email port, so the upgrade adds no host port and has no port collision. The new file `compose.ses.yaml` publishes `${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}` and is only for installs with the provider `ses`. If another process on the host uses port `8082` and you use the override file, set `EMAIL_PORT` to a free port before you run `docker compose up -d`. Do these steps in this order:
+
+1. Get the files of the release `v0.10.0`. The email image changes to `0.2.0`.
+2. Run `docker compose pull` and `docker compose up -d`. Do not use the override file at this time. The email service applies the migration `0003_provider_notifications` and stays on `smtp`.
+3. Optional: switch to `ses` with the steps of "Select the email provider".
+
+The upgrade adds no client, no Valkey user, no `audit.apps` entry, and no pool change. `EMAIL_DATABASE__MAX_CONNS` stays 14 and `POSTGRES_MAX_CONNECTIONS` stays 300.
+
+### Roll back to v0.9.0
+
+1. If the provider is `ses`, do the steps of "From `ses` to `smtp`".
+2. Check out the release `v0.9.0`. It has the email image `0.1.1`. Remove the file `compose.ses.yaml` if it stays in the folder. The release `v0.9.0` requires these 4 variables with `:?`. Make sure that `.env` has them: `EMAIL_PROVIDER=smtp`, `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, and `EMAIL_SMTP_TLS`. If you use `EMAIL_SMTP_TLS=none`, also set `EMAIL_SMTP_ALLOW_INSECURE=true`.
+3. Run `docker compose up -d --remove-orphans`.
+4. Remove `EMAIL_BIND`, `EMAIL_PORT`, `EMAIL_TRUSTED_PROXIES`, and the SES lines from `.env`. If you used a static key, deactivate the AWS access key in IAM.
+5. The table `provider_notifications`, the secret `ses/secret-access-key`, and the suppressions stay. The migrate package reports the database as ahead and applies no migration, so the image `0.1.1` starts. The image `0.1.1` reads the recipient states `delivered`, `bounced`, and `complained`.
+
 ## Upgrade from v0.8.0 to v0.9.0
 
 The release `v0.9.0` adds the email service `0.1.1` and the optional Mailpit profile. It changes the default of `POSTGRES_MAX_CONNECTIONS` from `250` to `300`. The email service is a fifth service role, and 5 times 50 is not lower than 250. Do these steps in this order:
 
 1. Make a backup of the databases and of the folder `secrets/`.
 2. Get the files of the release `v0.9.0`.
-3. In `.env`, add `email` to `CONSTELLATION_SERVICES` and to `VALKEY_SCRIPTING_SERVICES`. Add `EMAIL_DB_PASSWORD`, `EMAIL_DB_PASSWORD_URLENCODED`, `EMAIL_VALKEY_PASSWORD`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID`, `EMAIL_PROVIDER=smtp`, `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_TLS`, and `EMAIL_SMTP_ALLOW_INSECURE`. Until these values exist, each Compose command stops with an error that names the variable.
+3. In `.env`, add `email` to `CONSTELLATION_SERVICES` and to `VALKEY_SCRIPTING_SERVICES`. Add `EMAIL_DB_PASSWORD`, `EMAIL_DB_PASSWORD_URLENCODED`, `EMAIL_VALKEY_PASSWORD`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID`, `EMAIL_PROVIDER=smtp`, `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_TLS`, and `EMAIL_SMTP_ALLOW_INSECURE`. With the provider `smtp`, the email service needs `EMAIL_SMTP_HOST` and does not start without it.
 4. If `.env` sets `POSTGRES_MAX_CONNECTIONS`, set it to 300 or more. An install with no value gets the new default.
 5. Run `bash scripts/new-service-client.sh email events:producer`. Set the owner of the key as the script says. Restart identity: `docker compose restart identity`.
 6. Make the master key file of the email service with its mode (see "Email service"). Set `EMAIL_SECRETS_MASTER_KEY_FILE` and `EMAIL_SECRETS_MASTER_KEY_ID`.

@@ -20,7 +20,7 @@ bash scripts/new-service-client.sh events
 bash scripts/new-service-client.sh audit
 bash scripts/new-service-client.sh helpdesk events:producer
 bash scripts/new-service-client.sh email events:producer
-# Make the master key of the email service and set EMAIL_SMTP_HOST in .env (see docs/compose.md).
+# Make the master key of the email service and set EMAIL_SMTP_HOST (or select the SES provider) in .env (see docs/compose.md).
 openssl rand -base64 32 > secrets/email-master-key
 # On Linux: sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem secrets/email-master-key
 # Where you cannot change the owner: chmod 0444 secrets/*-client-key.pem (see docs/compose.md).

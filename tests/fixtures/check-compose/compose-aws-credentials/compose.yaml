@@ -1,0 +1,5 @@
+services:
+  email:
+    image: ghcr.io/techorionai/constellation-email:0.2.0
+    environment:
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}

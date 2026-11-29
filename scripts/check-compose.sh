@@ -3,8 +3,10 @@
 #
 # Usage: bash scripts/check-compose.sh [folder]
 #
-# The folder has the default ".". Checks 1 to 5 and check 7 use the files in the folder.
+# The folder has the default ".". Checks 1 to 5, check 7, and checks 9 to 11 use the files in the folder.
 # Checks 6 and 8 use the scripts of this repository.
+# Check 10: no AWS credential in compose.yaml, compose.ses.yaml, or .env.example.
+# Check 11: docker compose config works for each email provider with only the variables of that provider.
 # Each failed check prints "ERROR: <check>: <file or value>". The exit code is 1.
 set -u
 
@@ -25,7 +27,16 @@ has_cr() {
 }
 
 compose_file="$folder/compose.yaml"
+ses_file="$folder/compose.ses.yaml"
 example_file="$folder/.env.example"
+provider_tmp=""
+
+cleanup() {
+  if [ -n "$provider_tmp" ]; then
+    rm -rf "$provider_tmp"
+  fi
+}
+trap cleanup EXIT
 
 # 1. The Compose file is valid, also with all profiles.
 if [ ! -f "$compose_file" ]; then
@@ -40,6 +51,10 @@ else
   if ! (cd "$folder" && CONSTELLATION_ENV_FILE=.env.example \
     docker compose --env-file .env.example --profile '*' config --quiet); then
     fail compose-config "compose.yaml (all profiles)"
+  fi
+  if [ -f "$ses_file" ] && ! (cd "$folder" && CONSTELLATION_ENV_FILE=.env.example \
+    docker compose --env-file .env.example -f compose.yaml -f compose.ses.yaml --profile '*' config --quiet); then
+    fail compose-config "compose.ses.yaml"
   fi
 fi
 
@@ -71,13 +86,17 @@ fi
 # 3. Each published port has the host IP 127.0.0.1. The check reads the normalized output of
 # "docker compose config", so it handles each form of "ports:" (short, long, and flow syntax).
 # The values of .env.example apply. The default of each host IP variable must be 127.0.0.1.
-if [ -f "$compose_file" ] && [ -f "$example_file" ]; then
+# The check runs for compose.yaml alone and for compose.yaml with the override file compose.ses.yaml.
+port_check() {
+  # $1 = label. The other arguments are the "-f" options of docker compose.
+  local label="$1" host_ip published target
+  shift
   while IFS='|' read -r host_ip published target; do
     if [ "$host_ip" != "127.0.0.1" ]; then
-      fail port "$published:$target (host IP: ${host_ip:-none})"
+      fail port "${label}$published:$target (host IP: ${host_ip:-none})"
     fi
   done < <(cd "$folder" && CONSTELLATION_ENV_FILE=.env.example \
-    docker compose --env-file .env.example --profile '*' config 2>/dev/null | tr -d '\r' | awk '
+    docker compose --env-file .env.example "$@" --profile '*' config 2>/dev/null | tr -d '\r' | awk '
     function flush() {
       if (have) { print host_ip "|" published "|" target }
       have = 0; host_ip = ""; published = ""; target = ""
@@ -96,6 +115,12 @@ if [ -f "$compose_file" ] && [ -f "$example_file" ]; then
     { flush(); inports = 0 }
     END { flush() }
   ')
+}
+if [ -f "$compose_file" ] && [ -f "$example_file" ]; then
+  port_check "" -f compose.yaml
+  if [ -f "$ses_file" ]; then
+    port_check "compose.ses.yaml " -f compose.yaml -f compose.ses.yaml
+  fi
 fi
 
 # 4. Git ignores .env.
@@ -224,6 +249,37 @@ if [ -f "$compose_file" ]; then
       fail audit-retention "$var"
     fi
   done
+fi
+
+# 10. No AWS credential is in compose.yaml, compose.ses.yaml, or .env.example, also not in a comment line. The default
+# AWS credential chain reads these variables from the environment. A value in a file is plain text.
+for file in "$compose_file" "$ses_file" "$example_file"; do
+  [ -f "$file" ] || continue
+  for aws_var in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE; do
+    if grep -qw "$aws_var" "$file"; then
+      fail aws-credential "$(basename "$file"): $aws_var"
+    fi
+  done
+done
+
+# 11. The configuration selects the email provider. docker compose config must work for each provider
+# with only the variables of that provider. An env file with no SMTP variable and EMAIL_PROVIDER=ses
+# must pass. An env file with no SES variable and EMAIL_PROVIDER=smtp must pass.
+if [ -f "$compose_file" ] && [ -f "$example_file" ]; then
+  provider_tmp="$(mktemp -d)"
+  grep -vE '^#?[[:space:]]*(EMAIL_PROVIDER|EMAIL_SMTP_[A-Z_]*)=' "$example_file" > "$provider_tmp/ses.env"
+  printf 'EMAIL_PROVIDER=ses\nEMAIL_SES_REGION=eu-west-1\nEMAIL_SES_SNS_TOPIC_ARNS=%s\n' \
+    'arn:aws:sns:eu-west-1:111122223333:example' >> "$provider_tmp/ses.env"
+  grep -vE '^#?[[:space:]]*(EMAIL_PROVIDER|EMAIL_SES_[A-Z_]*|EMAIL_PROVIDER_NOTIFICATIONS_RETENTION)=' "$example_file" > "$provider_tmp/smtp.env"
+  printf 'EMAIL_PROVIDER=smtp\n' >> "$provider_tmp/smtp.env"
+  for provider in ses smtp; do
+    if ! (cd "$folder" && CONSTELLATION_ENV_FILE="$provider_tmp/$provider.env" \
+      docker compose --env-file "$provider_tmp/$provider.env" --profile '*' config --quiet >/dev/null 2>&1); then
+      fail email-provider-config "docker compose config fails with EMAIL_PROVIDER=$provider"
+    fi
+  done
+  rm -rf "$provider_tmp"
+  provider_tmp=""
 fi
 
 if [ "$failed" -ne 0 ]; then

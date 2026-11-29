@@ -1,0 +1,3 @@
+services:
+  email:
+    image: ghcr.io/techorionai/constellation-email:0.2.0

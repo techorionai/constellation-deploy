@@ -1,0 +1,5 @@
+services:
+  email:
+    image: ghcr.io/techorionai/constellation-email:0.2.0
+    ports:
+      - "0.0.0.0:8082:8080"
