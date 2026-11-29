@@ -100,6 +100,9 @@ services:
     # The list of services that can run EVAL and EVALSHA on their own keys. See docs/compose.md.
     environment:
       VALKEY_SCRIPTING_SERVICES: ${VALKEY_SCRIPTING_SERVICES:-}
+      # The consumers and the readers of event streams. An empty value gives the default of provision/valkey.sh.
+      EVENT_STREAM_CONSUMERS: ${EVENT_STREAM_CONSUMERS:-}
+      EVENT_STREAM_READERS: ${EVENT_STREAM_READERS:-}
     volumes:
       - ./provision:/provision:ro
     depends_on:
@@ -214,7 +217,7 @@ services:
 
   identity:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-identity:0.9.1
+    image: ghcr.io/techorionai/constellation-identity:0.10.0
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -247,6 +250,10 @@ services:
       IDENTITY_WEBAUTHN__RP_NAME: ${IDENTITY_WEBAUTHN_RP_NAME:-Constellation}
       # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/compose.md.
       IDENTITY_RETENTION__AUDIT_STREAM__PERIOD: ${AUDIT_STREAM_RETENTION:-24h}
+      # Identity registers its event types with the events service. The URL is required.
+      # The services talk to the events service on the internal network with HTTP.
+      IDENTITY_EVENTS__URL: http://events:8080
+      IDENTITY_EVENTS__ALLOW_INSECURE_HTTP: "true"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     secrets:
       - identity_master_key
@@ -272,7 +279,7 @@ services:
 
   events:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-events:0.3.0
+    image: ghcr.io/techorionai/constellation-events:0.3.1
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -338,7 +345,7 @@ services:
 
   audit:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-audit:0.2.0
+    image: ghcr.io/techorionai/constellation-audit:0.2.1
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -391,7 +398,7 @@ services:
 
   helpdesk:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-helpdesk:0.2.0
+    image: ghcr.io/techorionai/constellation-helpdesk:0.3.0
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -458,7 +465,7 @@ services:
 
   email:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-email:0.3.0
+    image: ghcr.io/techorionai/constellation-email:0.4.0
     restart: unless-stopped
     read_only: true
     depends_on:
