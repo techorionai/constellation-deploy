@@ -511,6 +511,9 @@ make_keys() {
     smoke_email email:sender >/dev/null || return 1
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
     smoke_email_admin email:admin >/dev/null || return 1
+  # The smoke client smoke_identity_admin revokes API tokens. It has the role identity:admin. Only the host reads its key.
+  bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
+    smoke_identity_admin identity:admin >/dev/null || return 1
   # The smoke client smoke_webhooks has the role webhook_admin of the events service only.
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
     smoke_webhooks events:webhook_admin >/dev/null || return 1
@@ -887,10 +890,15 @@ test_stream_consume() {
   expect_output c1 vk smoke_a "$pw" XINFO CONSUMERS events.stream:smoke_b "$group" || return 1
   expect_exact 0 vk smoke_a "$pw" XGROUP DELCONSUMER events.stream:smoke_b "$group" c1 || return 1
   expect_output NOPERM vk smoke_a "$pw" XTRIM events.stream:smoke_b MINID 0 || return 1
-  expect_output NOPERM vk smoke_a "$pw" DEL events.stream:smoke_b
+  expect_output NOPERM vk smoke_a "$pw" DEL events.stream:smoke_b || return 1
+  # D14: the consume selector of smoke_a covers only the stream of smoke_b. The user smoke_b has no
+  # consumer selector, so it cannot create a group or read a group on the stream of smoke_a.
+  pw="$(envval SMOKE_B_VALKEY_PASSWORD)"
+  expect_output NOPERM vk smoke_b "$pw" XGROUP CREATE events.stream:smoke_a smoke_b_check 0 MKSTREAM || return 1
+  expect_output NOPERM vk smoke_b "$pw" XREADGROUP GROUP "$group" c1 COUNT 1 STREAMS events.stream:smoke_a '>'
 }
 
-# I42: the user events has the same selectors as each other service user (decision D1).
+# I42: the user events has the consumer selector of all streams (EVENT_STREAM_CONSUMERS). The user audit has no consumer selector.
 test_stream_events_user() {
   local pw out
   pw="$(envval EVENTS_VALKEY_PASSWORD)"
@@ -917,8 +925,8 @@ test_stream_events_user() {
   expect_output NOPERM vk events "$pw" SSCAN audit.streams 0 || return 1
   # The reader user audit has the event selectors and the reader selectors.
   pw="$(envval AUDIT_VALKEY_PASSWORD)"
-  expect_exact OK vk audit "$pw" XGROUP CREATE events.stream:smoke_b smoke_audit_events_check 0 || return 1
-  expect_output smoke_audit_events_check vk audit "$pw" XINFO GROUPS events.stream:smoke_b || return 1
+  expect_output NOPERM vk audit "$pw" XGROUP CREATE events.stream:smoke_b smoke_audit_events_check 0 || return 1
+  expect_output NOPERM vk audit "$pw" XINFO GROUPS events.stream:smoke_b || return 1
   # No selector gives access to the old set audit.streams.
   expect_output NOPERM vk audit "$pw" SSCAN audit.streams 0 || return 1
   expect_output smoke_a vk audit "$pw" SSCAN audit.apps 0 || return 1
@@ -939,10 +947,11 @@ test_stream_after_restart() {
   test_stream_write_own
 }
 
-# I44: the selectors stay after a new provisioning run. Each user has exactly 3 selectors, and the
-# reader user audit has 5. The run registers the first list in audit.apps and deletes smoke_c.
+# I44: the selectors stay after a new provisioning run. The users have the selector counts of the plan
+# 019 (D14). The first count is the selectors that start with "(~". The second count is the reader
+# selectors that start with "(%R~". The run registers the first list in audit.apps and deletes smoke_c.
 test_stream_after_reprovision() {
-  local count output name
+  local count output name expect readers want
   output="$(dc run --rm --no-deps -T provision-valkey 2>&1)" || { printf '%s\n' "$output"; return 1; }
   if ! printf '%s\n' "$output" | grep -qx "valkey: unregistered smoke_c"; then
     echo "no 'valkey: unregistered smoke_c' in the output: $output"
@@ -959,9 +968,19 @@ test_stream_after_reprovision() {
     echo "the user smoke_a has $count selectors, not 3"
     return 1
   fi
+  for expect in smoke_b:2:0 identity:2:0 helpdesk:2:1 email:2:1 smoke_a:3:0 events:3:0; do
+    name="${expect%%:*}"
+    count="$(selector_count "$name")"
+    readers="$(reader_stream_count "$name")"
+    want="${expect#*:}"
+    if [ "$count" != "${want%%:*}" ] || [ "$readers" != "${want#*:}" ]; then
+      echo "the user $name has $count selectors and $readers reader selectors, not ${want%%:*} and ${want#*:}"
+      return 1
+    fi
+  done
   count="$(selector_count audit)"
-  if [ "$count" != "5" ]; then
-    echo "the user audit has $count selectors, not 5"
+  if [ "$count" != "4" ]; then
+    echo "the user audit has $count selectors, not  4"
     return 1
   fi
 }
@@ -1121,6 +1140,11 @@ selector_count() {
   vk_admin ACL LIST 2>&1 | tr -d '\r' | grep "^user $1 " | grep -o '(~' | wc -l | tr -d ' '
 }
 
+# Count the reader selectors of the event streams of a Valkey user.
+reader_stream_count() {
+  vk_admin ACL LIST 2>&1 | tr -d '\r' | grep "^user $1 " | grep -o '(%R~' | wc -l | tr -d ' '
+}
+
 # The names of the Valkey users that have the selector (~audit.apps +sscan).
 reader_selector_users() {
   vk_admin ACL LIST 2>&1 | tr -d '\r' | grep -E '\(~audit\.apps [^)]*\+sscan\)' | awk '{ print $2 }'
@@ -1135,8 +1159,8 @@ test_audit_reader_variable() {
     -e 's|^AUDIT_STREAM_READER=.*|AUDIT_STREAM_READER=events|' "$env_file" > "$extra_env_file"
   docker compose -p "$project" --env-file "$extra_env_file" run --rm --no-deps -T provision-valkey >/dev/null 2>&1 \
     || { echo "provision-valkey failed with the second env file"; result=1; }
-  if [ "$(selector_count events)" != "5" ] || [ "$(selector_count audit)" != "3" ]; then
-    echo "events has $(selector_count events) selectors and audit has $(selector_count audit), not 5 and 3"
+  if [ "$(selector_count events)" != "5" ] || [ "$(selector_count audit)" != "2" ]; then
+    echo "events has $(selector_count events) selectors and audit has $(selector_count audit), not 5 and 2"
     result=1
   fi
   if ! reader_selector_users | grep -qx events || reader_selector_users | grep -qx audit; then
@@ -1146,8 +1170,8 @@ test_audit_reader_variable() {
   check_audit_apps_acl events audit || result=1
   rm -f "$extra_env_file"
   dc run --rm --no-deps -T provision-valkey >/dev/null 2>&1 || { echo "provision-valkey failed after the restore"; result=1; }
-  if [ "$(selector_count audit)" != "5" ] || [ "$(selector_count events)" != "3" ]; then
-    echo "the restore did not give 5 selectors to audit and 3 to events"
+  if [ "$(selector_count audit)" != "4" ] || [ "$(selector_count events)" != "3" ]; then
+    echo "the restore did not give 4 selectors to audit and 3 to events"
     result=1
   fi
   if ! reader_selector_users | grep -qx audit || reader_selector_users | grep -qx events; then
@@ -2243,12 +2267,188 @@ test_webhook_metadata_refused() {
   [ "$(webhook_endpoint_count "$token")" = "1" ] || { echo "the refused create made an endpoint"; return 1; }
 }
 
+
+# Checks of plan 019 (test IDs 019-S2 to 019-S6): the revocation of a personal API token and the
+# Valkey ACL of the event streams. The smoke install has no user login, so the checks write the
+# user and the token in the identity database. The token value never goes to a log or to an
+# argument of a command. The checks print the HTTP status and never the token.
+
+# Make one token. Arguments: file name prefix, user e-mail, role app, role, token scope. The function
+# writes the token value to $key_dir/<prefix>-token (mode 0600) and the token ID to
+# $key_dir/<prefix>-token-id. The scope must be a permission of the role.
+api_token_make() {
+  local prefix="$1" email="$2" app="$3" role="$4" scope="$5" secret value hash uid tid hex
+  secret="$(openssl rand 32 | base64 | tr '+/' '-_' | tr -d '=\r\n')"
+  [ "${#secret}" = "43" ] || { echo "the token secret has the wrong length"; return 1; }
+  value="cpat_$secret"
+  hash="$(printf '%s' "$value" | sha256sum | cut -d' ' -f1)"
+  hex="$(openssl rand -hex 32 | tr -d '\r\n')"
+  uid="${hex:0:8}-${hex:8:4}-4${hex:13:3}-8${hex:17:3}-${hex:20:12}"
+  tid="${hex:32:8}-${hex:40:4}-4${hex:45:3}-8${hex:49:3}-${hex:52:12}"
+  pg identity "$(envval IDENTITY_DB_PASSWORD)" identity -c "
+    INSERT INTO users (id, email, name, status, created_at, updated_at)
+      VALUES ('$uid', '$email', 'Smoke $prefix', 'active', now(), now());
+    INSERT INTO user_roles (user_id, app, role, source) VALUES ('$uid', '$app', '$role', 'api');
+    INSERT INTO api_tokens (id, token_hash, user_id, name, scope, created_at, expires_at)
+      VALUES ('$tid', '$hash', '$uid', 'smoke', '$scope', now(), now() + interval '1 day');" >/dev/null ||
+    { echo "the insert of the user and the token failed"; return 1; }
+  (umask 077 && printf '%s' "$value" >"$key_dir/$prefix-token") || return 1
+  printf '%s' "$tid" >"$key_dir/$prefix-token-id"
+}
+
+# The status of a GET request with the token in the file. Arguments: host, path, token file.
+# One request takes about 2 seconds (the wait of net_http).
+api_token_status() {
+  local token
+  token="$(cat "$3")"
+  net_http "$1" 8080 GET "$2" "$token" application/json | http_status_of
+}
+
+# Read with the token until the status is 200, for at most 5 tries. A slow first check at identity
+# can give 503, because net_http closes the connection after 2 seconds. Arguments: host, path, token file.
+api_token_read_ok() {
+  local status
+  for _ in 1 2 3 4 5; do
+    status="$(api_token_status "$1" "$2" "$3")"
+    [ "$status" = "200" ] && return 0
+  done
+  echo "the read gave status $status after 5 tries"
+  return 1
+}
+
+# Revoke a token with the client smoke_identity_admin. Argument: the token ID.
+api_token_revoke() {
+  local admin out
+  admin="$(client_token smoke_identity_admin identity "identity:api_token:revoke")" || { echo "$admin"; return 1; }
+  out="$(net_http identity 8080 DELETE "/v1/api-tokens/$1" "$admin" application/json)"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "204" ] ||
+    { echo "DELETE /v1/api-tokens gave status $(printf '%s\n' "$out" | http_status_of)"; return 1; }
+}
+
+# The entry identity.api_token.revoked with the token ID and the reason admin is in the stream.
+api_token_revoked_in_stream() {
+  vk_admin XRANGE events.stream:identity - + 2>&1 | tr -d '\r' |
+    grep -F '"type": "identity.api_token.revoked"' | grep -E "\"tokenId\": *\"$1\"" | grep -qE '"reason": *"admin"'
+}
+
+# The steps of 019-S3 and 019-S4. Arguments: service host, path, token prefix. The cache time of
+# the service is 30 s (the image default). The 401 must come in 5 s after the revoke and in less than
+# 15 s after the first read. Thus the end of the cache time cannot cause the 401. The check takes the
+# time at the start of the request that gets the 401. A request has a wait of 2 s in net_http, and
+# a status 503 (slow check at identity) is tried again.
+api_token_revocation() {
+  local host="$1" path="$2" prefix="$3" tid status t0 t_rev t_start
+  tid="$(cat "$key_dir/$prefix-token-id")"
+  api_token_read_ok "$host" "$path" "$key_dir/$prefix-token" || { dc logs --tail 15 "$host"; return 1; }
+  t0="$(date +%s%3N)"
+  status="$(api_token_status "$host" "$path" "$key_dir/$prefix-token")"
+  [ "$status" = "200" ] || { echo "the second read gave status $status"; return 1; }
+  api_token_revoke "$tid" || return 1
+  t_rev="$(date +%s%3N)"
+  while :; do
+    t_start="$(date +%s%3N)"
+    status="$(api_token_status "$host" "$path" "$key_dir/$prefix-token")"
+    [ "$status" = "401" ] && break
+    if [ $((t_start - t0)) -ge 15000 ] || { [ "$status" != "200" ] && [ "$status" != "503" ]; }; then
+      echo "no 401 after the revoke. The last status is $status after $((t_start - t_rev)) ms"
+      return 1
+    fi
+  done
+  if [ $((t_start - t_rev)) -gt 5000 ] || [ $((t_start - t0)) -ge 15000 ]; then
+    echo "the request with the 401 started $((t_start - t_rev)) ms after the revoke and $((t_start - t0)) ms after the first read"
+    return 1
+  fi
+  poll 30 api_token_revoked_in_stream "$tid" ||
+    { echo "events.stream:identity has no entry identity.api_token.revoked with the reason admin"; return 1; }
+}
+
+# 019-S2: the event catalog has the type identity.api_token.revoked. Identity registers its event
+# types in the background with a retry wait of up to 1 minute, so the check reads again until 120 s.
+api_token_catalog_has_type() {
+  local token out
+  token="$(client_token smoke_helpdesk events "events:catalog:read")" || return 1
+  out="$(net_http events 8080 GET "/v1/event-types?app=identity&pageSize=50" "$token" application/json)"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] &&
+    printf '%s' "$out" | grep -qF '"identity.api_token.revoked"'
+}
+test_api_token_event_type() {
+  if ! poll 120 api_token_catalog_has_type; then
+    echo "the event catalog has no type identity.api_token.revoked in 120 seconds"
+    dc logs --tail 40 identity | grep 'identity.event_types'
+    return 1
+  fi
+}
+
+# 019-S3: the helpdesk refuses a revoked API token within seconds.
+test_api_token_helpdesk() {
+  api_token_make helpdesk-api smoke-helpdesk-api@example.test helpdesk support_agent "helpdesk:ticket:read" || return 1
+  api_token_revocation helpdesk "/v1/tickets?pageSize=1" helpdesk-api
+}
+
+# 019-S4: the email service refuses a revoked API token within seconds.
+test_api_token_email() {
+  api_token_make email-api smoke-email-api@example.test email viewer "email:template:read" || return 1
+  api_token_revocation email "/v1/templates" email-api
+}
+
+# 019-S5: the Valkey users helpdesk and email read the stream of identity for the revocation
+# listener. They cannot write or trim it. A listener that gets NOPERM logs only a warning and
+# stays ready, so only this check shows the access.
+test_api_token_listener_acl() {
+  local user
+  for user in helpdesk email; do
+    acl_allowed "$user" XRANGE events.stream:identity - + || return 1
+    acl_allowed "$user" XINFO STREAM events.stream:identity || return 1
+    acl_refused "$user" XADD events.stream:identity '*' k v || return 1
+    acl_refused "$user" XTRIM events.stream:identity MAXLEN 0 || return 1
+    acl_refused "$user" DEL events.stream:identity || return 1
+  done
+}
+
+# The numbers after "consumers" and "pending" in the output of XINFO GROUPS for one group.
+# Arguments: stream, group. The output is "<consumers> <pending>".
+group_state() {
+  vk_admin XINFO GROUPS "$1" 2>&1 | tr -d '\r' | awk -v g="$2" '
+    $0 == "name" { getline; in_group = ($0 == g) }
+    in_group && $0 == "consumers" { getline; c = $0 }
+    in_group && $0 == "pending" { getline; p = $0 }
+    END { print c " " p }'
+}
+
+# 019-S6: the exploit of R8. With a shared selector, the email user could take and acknowledge the
+# entries of the group of another service. Now the email user has only a reader selector on
+# events.stream:identity. The admin makes the group helpdesk and one entry. The commands of the
+# email user give NOPERM and the group does not change.
+test_api_token_group_isolation() {
+  local pw id state result=0 stream=events.stream:identity
+  pw="$(envval EMAIL_VALKEY_PASSWORD)"
+  vk_admin XGROUP DESTROY "$stream" helpdesk >/dev/null 2>&1
+  id="$(vk_admin XADD "$stream" '*' smoke group-isolation | tr -d '\r')"
+  expect_exact OK vk_admin XGROUP CREATE "$stream" helpdesk 0 || return 1
+  expect_output NOPERM vk email "$pw" XREADGROUP GROUP helpdesk evil COUNT 10 STREAMS "$stream" '>' || result=1
+  expect_output NOPERM vk email "$pw" XACK "$stream" helpdesk "$id" || result=1
+  expect_output NOPERM vk email "$pw" XGROUP CREATE "$stream" evil_group 0 || result=1
+  expect_output NOPERM vk email "$pw" XGROUP DELCONSUMER "$stream" helpdesk evil || result=1
+  expect_output NOPERM vk email "$pw" XAUTOCLAIM "$stream" helpdesk evil 0 0 || result=1
+  expect_output NOPERM vk email "$pw" XPENDING "$stream" helpdesk || result=1
+  expect_output NOPERM vk email "$pw" XINFO CONSUMERS "$stream" helpdesk || result=1
+  state="$(group_state "$stream" helpdesk)"
+  vk_admin XGROUP DESTROY "$stream" helpdesk >/dev/null 2>&1
+  vk_admin XGROUP DESTROY "$stream" evil_group >/dev/null 2>&1
+  if [ "$state" != "0 0" ]; then
+    echo "the group helpdesk has consumers and pending entries (consumers pending): $state"
+    result=1
+  fi
+  return "$result"
+}
+
 make_keys || { echo "FAIL: the keys of identity, events, audit, helpdesk, and email"; exit 1; }
 
 # Remove a project of an earlier run.
 dc down -v --remove-orphans >/dev/null 2>&1
 
 run_check "I1: docker compose up -d and wait" test_up
+
 if [ "${#failures[@]}" -ne 0 ]; then
   exit 1
 fi
@@ -2376,6 +2576,13 @@ run_check "018-I5: endpoint create entry in the audit database" test_webhook_aud
 run_check "018-I6: a read scope cannot create an endpoint, denied entry" test_webhook_denied
 run_check "018-I7: a metadata address is refused" test_webhook_metadata_refused
 run_check "018-I4: no signing secret and no master key in the logs" test_webhook_no_secret_in_logs
+
+
+run_check "019-S2: the event catalog has identity.api_token.revoked" test_api_token_event_type
+run_check "019-S5: Valkey ACL of the revocation listener" test_api_token_listener_acl
+run_check "019-S3: helpdesk refuses a revoked API token" test_api_token_helpdesk
+run_check "019-S4: email refuses a revoked API token" test_api_token_email
+run_check "019-S6: the email user has no group command on events.stream:identity" test_api_token_group_isolation
 
 if [ "${#failures[@]}" -ne 0 ]; then
   echo "smoke-test: ${#failures[@]} check(s) failed: ${failures[*]}"
