@@ -266,7 +266,7 @@ check_states() {
       return 1
     fi
   done
-  for service in otel-collector loki tempo; do
+  for service in otel-collector loki tempo webhook-receiver; do
     state="$(printf '%s\n' "$states" | awk -v s="$service" '$1 == s { print $2 }')"
     if [ "$state" != "running" ]; then
       echo "$service is not running: $state"
@@ -511,6 +511,11 @@ make_keys() {
     smoke_email email:sender >/dev/null || return 1
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
     smoke_email_admin email:admin >/dev/null || return 1
+  # The smoke client smoke_webhooks has the role webhook_admin of the events service only.
+  bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
+    smoke_webhooks events:webhook_admin >/dev/null || return 1
+  openssl rand -base64 32 > "$key_dir/events-master-key" || return 1
+  chmod 0444 "$key_dir/events-master-key"
   openssl rand -base64 32 > "$key_dir/email-master-key" || return 1
   chmod 0444 "$key_dir/email-master-key"
   chmod 0444 "$key_dir/email-client-key.pem"
@@ -528,9 +533,10 @@ make_keys() {
   HELPDESK_CLIENT_KEY_FILE="$host_dir/helpdesk-client-key.pem"
   EMAIL_CLIENT_KEY_FILE="$host_dir/email-client-key.pem"
   EMAIL_SECRETS_MASTER_KEY_FILE="$host_dir/email-master-key"
+  EVENTS_SECRETS_MASTER_KEY_FILE="$host_dir/events-master-key"
   IDENTITY_CLIENTS_PATH="$host_dir/identity-clients.yaml"
   export IDENTITY_MASTER_KEY_FILE EVENTS_CLIENT_KEY_FILE AUDIT_CLIENT_KEY_FILE HELPDESK_CLIENT_KEY_FILE IDENTITY_CLIENTS_PATH
-  export EMAIL_CLIENT_KEY_FILE EMAIL_SECRETS_MASTER_KEY_FILE
+  export EMAIL_CLIENT_KEY_FILE EMAIL_SECRETS_MASTER_KEY_FILE EVENTS_SECRETS_MASTER_KEY_FILE
 }
 
 # Read a URL from the container postgres. It is in the network "services", like a business service.
@@ -2077,6 +2083,166 @@ test_email_no_secret_in_logs() {
   done
 }
 
+# Webhook checks of the events service (plan 018, test IDs 018-I1 to 018-I7). The receiver is the
+# container webhook-receiver on the internal network webhooks. The checks never print the response
+# of a create, because it has the signing secret. The checks need jq on the host.
+require_jq() {
+  command -v jq >/dev/null 2>&1 || { echo "jq is not installed on the host"; return 1; }
+}
+
+# A token of the client smoke_webhooks with the scopes that the checks use.
+webhook_token() {
+  client_token smoke_webhooks events \
+    "events:webhook_endpoint:write events:webhook_endpoint:read events:webhook_delivery:read events:catalog:read"
+}
+
+# The requests of the receiver that have a signature header, as JSON lines.
+receiver_requests() {
+  dc logs --no-log-prefix webhook-receiver 2>&1 | tr -d '\r' | grep '^{' |
+    jq -c 'select(.headers["webhook-signature"] != null)' 2>/dev/null
+}
+
+# 018-I1: the events service is healthy with the master key. The catalog has the 6 event types of the app events.
+test_webhook_events_catalog() {
+  local token out type
+  require_jq || return 1
+  events_healthy || { echo "events is not healthy"; dc logs --tail 20 events; return 1; }
+  token="$(webhook_token)" || { echo "$token"; return 1; }
+  out="$(net_http events 8080 GET "/v1/event-types?app=events&pageSize=50" "$token" application/json)"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "GET /v1/event-types gave status $(printf '%s\n' "$out" | http_status_of)"; return 1; }
+  for type in events.webhook_endpoint.created events.webhook_endpoint.updated events.webhook_endpoint.deleted \
+    events.webhook_endpoint.enabled events.webhook_endpoint.disabled events.webhook_endpoint.secret_rotated; do
+    if ! printf '%s' "$out" | grep -qF "\"$type\""; then
+      echo "the event catalog has no type $type"
+      return 1
+    fi
+  done
+}
+
+# 018-I2: smoke_webhooks creates an endpoint and updates its description. The receiver gets one signed
+# request. The script checks the HMAC of the request with the secret of the create response.
+test_webhook_delivery() {
+  local token out status id secret line wid wts wsig key_hex expected end
+  require_jq || return 1
+  token="$(webhook_token)" || { echo "$token"; return 1; }
+  out="$(net_http events 8080 POST /v1/webhook-endpoints "$token" application/json \
+    '{"url":"http://webhook-receiver:8080/hook","description":"smoke","eventTypes":["events.webhook_endpoint.updated"]}')"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "201" ] || { echo "the create gave status $status"; return 1; }
+  id="$(printf '%s\n' "$out" | http_body_of | jq -r .id)"
+  secret="$(printf '%s\n' "$out" | http_body_of | jq -r .secret)"
+  case "$secret" in whsec_*) ;; *) echo "the create response has no secret"; return 1 ;; esac
+  { [ -n "$id" ] && [ "$id" != "null" ]; } || { echo "the create response has no id"; return 1; }
+  printf '%s\n' "$id" >"$key_dir/webhook-endpoint-id"
+  out="$(net_http events 8080 PATCH "/v1/webhook-endpoints/$id" "$token" application/json '{"description":"smoke updated"}')"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "200" ] || { echo "the update gave status $status"; return 1; }
+  end=$((SECONDS + 90))
+  line=""
+  while [ -z "$line" ]; do
+    line="$(receiver_requests | head -n 1)"
+    [ -n "$line" ] && break
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "no webhook delivery in 90 seconds"
+      dc logs --tail 20 events
+      return 1
+    fi
+    sleep 3
+  done
+  wid="$(printf '%s' "$line" | jq -r '.headers["webhook-id"]')"
+  wts="$(printf '%s' "$line" | jq -r '.headers["webhook-timestamp"]')"
+  wsig="$(printf '%s' "$line" | jq -r '.headers["webhook-signature"]')"
+  { [ -n "$wid" ] && [ "$wid" != "null" ] && [ -n "$wts" ] && [ "$wts" != "null" ]; } ||
+    { echo "the request has no webhook-id or no webhook-timestamp"; return 1; }
+  # The key is the 32 bytes after the prefix whsec_. The signed text is id.timestamp.body, with the body bytes as sent.
+  key_hex="$(printf '%s' "${secret#whsec_}" | openssl base64 -d -A | od -An -tx1 | tr -d ' \n')"
+  expected="$({ printf '%s.%s.' "$wid" "$wts"; printf '%s' "$line" | jq -j .body; } |
+    openssl dgst -sha256 -mac HMAC -macopt "hexkey:$key_hex" -binary | openssl base64 -A)"
+  if ! printf '%s\n' "$wsig" | tr ' ' '\n' | grep -qxF "v1,$expected"; then
+    echo "the signature of the request does not match the HMAC of the secret"
+    return 1
+  fi
+}
+
+# 018-I3: the delivery log of the endpoint has one delivery with the status succeeded.
+test_webhook_delivery_log() {
+  local token id out count end
+  require_jq || return 1
+  id="$(cat "$key_dir/webhook-endpoint-id" 2>/dev/null)"
+  [ -n "$id" ] || { echo "018-I2 made no endpoint"; return 1; }
+  token="$(webhook_token)" || { echo "$token"; return 1; }
+  end=$((SECONDS + 60))
+  while :; do
+    out="$(net_http events 8080 GET "/v1/webhook-endpoints/$id/deliveries" "$token" application/json)"
+    count="$(printf '%s\n' "$out" | http_body_of | jq '[.items[]? | select(.status == "succeeded")] | length' 2>/dev/null)"
+    [ "$count" = "1" ] && break
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "the delivery log has $count deliveries with the status succeeded, not 1"
+      return 1
+    fi
+    sleep 3
+  done
+  [ "$(printf '%s\n' "$out" | http_body_of | jq '.items | length')" = "1" ] ||
+    { echo "the delivery log has more than one delivery"; return 1; }
+}
+
+# 018-I4: the logs have no signing secret and no master key.
+test_webhook_no_secret_in_logs() {
+  local logs key
+  logs="$(dc logs events webhook-receiver 2>&1)" || return 1
+  if printf '%s' "$logs" | grep -qF 'whsec_'; then
+    echo "a log has a signing secret"
+    return 1
+  fi
+  key="$(tr -d '\r\n' < "$key_dir/events-master-key")"
+  if printf '%s' "$logs" | grep -qF -- "$key"; then
+    echo "the events log has the master key"
+    return 1
+  fi
+}
+
+# 018-I5: the create of 018-I2 is in the audit database with the result success and the actor smoke_webhooks.
+test_webhook_audit() {
+  wait_audit_rows 90 \
+    "service = 'events' AND action = 'events:webhook_endpoint:create' AND result = 'success' AND actor = 'smoke_webhooks'" ||
+    { dc logs --tail 20 events; return 1; }
+}
+
+# The number of endpoints in the list. Argument: the token.
+webhook_endpoint_count() {
+  net_http events 8080 GET /v1/webhook-endpoints "$1" application/json | http_body_of | jq '.items | length'
+}
+
+# 018-I6: a token with a read scope only cannot create an endpoint. The answer is 403, no endpoint is made,
+# and the audit database has a denied entry.
+test_webhook_denied() {
+  local token wtoken out status
+  require_jq || return 1
+  token="$(client_token smoke_helpdesk events "events:catalog:read")" || { echo "$token"; return 1; }
+  out="$(net_http events 8080 POST /v1/webhook-endpoints "$token" application/json \
+    '{"url":"http://webhook-receiver:8080/denied","eventTypes":["events.webhook_endpoint.updated"]}')"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "403" ] || { echo "the create with a read scope gave status $status"; return 1; }
+  wtoken="$(webhook_token)" || { echo "$wtoken"; return 1; }
+  [ "$(webhook_endpoint_count "$wtoken")" = "1" ] || { echo "the refused create made an endpoint"; return 1; }
+  wait_audit_rows 90 \
+    "service = 'events' AND action = 'events:webhook_endpoint:create' AND result = 'denied' AND actor = 'smoke_helpdesk'" ||
+    { dc logs --tail 20 events; return 1; }
+}
+
+# 018-I7: a URL with a metadata address is refused, also when the smoke install allows private targets and HTTP.
+test_webhook_metadata_refused() {
+  local token out status
+  require_jq || return 1
+  token="$(webhook_token)" || { echo "$token"; return 1; }
+  out="$(net_http events 8080 POST /v1/webhook-endpoints "$token" application/json \
+    '{"url":"http://169.254.169.254/latest/meta-data/","eventTypes":["events.webhook_endpoint.updated"]}')"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "422" ] || { echo "the create with a metadata address gave status $status"; return 1; }
+  printf '%s' "$out" | grep -qF 'webhook_url_refused' || { echo "the answer has no webhook_url_refused"; return 1; }
+  [ "$(webhook_endpoint_count "$token")" = "1" ] || { echo "the refused create made an endpoint"; return 1; }
+}
+
 make_keys || { echo "FAIL: the keys of identity, events, audit, helpdesk, and email"; exit 1; }
 
 # Remove a project of an earlier run.
@@ -2202,6 +2368,14 @@ run_check "E14: notification endpoint refuses a provider that is not configured"
 run_check "E15: inbound read API refuses a sender token" test_email_inbound_refused
 run_check "E16: inbound read API needs a token" test_email_inbound_no_token
 run_check "E13: no secret, address, or subject in the email log" test_email_no_secret_in_logs
+
+run_check "018-I1: events catalog has the 6 webhook endpoint types" test_webhook_events_catalog
+run_check "018-I2: signed webhook delivery to the receiver" test_webhook_delivery
+run_check "018-I3: delivery log has one succeeded delivery" test_webhook_delivery_log
+run_check "018-I5: endpoint create entry in the audit database" test_webhook_audit
+run_check "018-I6: a read scope cannot create an endpoint, denied entry" test_webhook_denied
+run_check "018-I7: a metadata address is refused" test_webhook_metadata_refused
+run_check "018-I4: no signing secret and no master key in the logs" test_webhook_no_secret_in_logs
 
 if [ "${#failures[@]}" -ne 0 ]; then
   echo "smoke-test: ${#failures[@]} check(s) failed: ${failures[*]}"

@@ -68,7 +68,7 @@ done < <(cd "$repo_root" && git ls-files -z '*.sh')
 email_config() {
   (cd "$repo_root" && \
     HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-    EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
+    EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
     docker compose --env-file "$1" config 2>&1)
 }
 
@@ -212,7 +212,7 @@ email_block() {
 email_ses_config() {
   (cd "$repo_root" && \
     HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-    EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
+    EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
     docker compose --env-file "$1" -f compose.yaml -f compose.ses.yaml config 2>&1)
 }
 if email_config "$tmp/env" | email_block | grep -q 'host_ip'; then
@@ -232,7 +232,7 @@ tmp="$(mktemp -d)"
 grep -v '^HELPDESK_PUBLIC_BASE_URL=' "$repo_root/tests/smoke.env" > "$tmp/env"
 helpdesk_output="$(cd "$repo_root" && \
   HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-  EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
+  EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
   docker compose --env-file "$tmp/env" config 2>&1)"
 helpdesk_code=$?
 if [ "$helpdesk_code" -ne 0 ] && printf '%s\n' "$helpdesk_output" | grep -qF 'HELPDESK_PUBLIC_BASE_URL'; then
@@ -250,11 +250,124 @@ tmp="$(mktemp -d)"
 grep -v '^POSTGRES_MAX_CONNECTIONS=' "$repo_root/tests/smoke.env" > "$tmp/env"
 if (cd "$repo_root" && CONSTELLATION_ENV_FILE="$tmp/env" \
   HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-  EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
+  EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
   docker compose --env-file "$tmp/env" config 2>&1) | grep -qF 'max_connections=300'; then
   echo "ok: default max_connections"
 else
   echo "FAIL: default max_connections: the default of POSTGRES_MAX_CONNECTIONS is not 300"
+  failed=1
+fi
+rm -rf "$tmp"
+tmp=""
+
+# Plan 018 helper. It prints the output of docker compose config for an env file and extra arguments.
+# $1 = env file. The other arguments go to docker compose before "config".
+webhook_config() {
+  local envfile="$1"
+  shift
+  (cd "$repo_root" && \
+    HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
+    EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
+    docker compose --env-file "$envfile" "$@" config 2>&1)
+}
+# Print the lines of one service in the output of docker compose config.
+service_block() {
+  awk -v name="$1" '$0 == "  " name ":" {on = 1; print; next} /^  [a-z]/ {on = 0} on {print}'
+}
+
+# Plan 018 U1: the events service has the image 0.3.0, the master key secret, and the pool size.
+tmp="$(mktemp -d)"
+grep -vE '^(EVENTS_WEBHOOKS_ALLOW_[A-Z_]*|COMPOSE_PROFILES)=' "$repo_root/tests/smoke.env" > "$tmp/env"
+u1_out="$(webhook_config "$tmp/env" | service_block events)"
+u1_ok=1
+for text in 'constellation-events:0.3.0' 'source: events_secrets_master_key' 'EVENTS_DATABASE__MAX_CONNS: "18"' \
+  'EVENTS_SECRETS__MASTER_KEY_FILE: /run/secrets/events_secrets_master_key'; do
+  printf '%s\n' "$u1_out" | grep -qF "$text" || { echo "FAIL: 018-U1: the events service has no $text"; u1_ok=0; }
+done
+[ "$u1_ok" -eq 1 ] && echo "ok: 018-U1: events image 0.3.0, master key secret, pool size" || failed=1
+
+# Plan 018 U2: a missing master key ID or a missing master key file stops docker compose config. The error names the variable.
+for var in EVENTS_SECRETS_MASTER_KEY_ID EVENTS_SECRETS_MASTER_KEY_FILE; do
+  grep -v "^${var}=" "$repo_root/tests/smoke.env" > "$tmp/env2"
+  if [ "$var" = "EVENTS_SECRETS_MASTER_KEY_FILE" ]; then
+    out="$(cd "$repo_root" && HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k \
+      AUDIT_CLIENT_KEY_FILE=./k EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
+      docker compose --env-file "$tmp/env2" config 2>&1)"
+  else
+    out="$(webhook_config "$tmp/env2")"
+  fi
+  code=$?
+  if [ "$code" -ne 0 ] && printf '%s\n' "$out" | grep -qF "$var"; then
+    echo "ok: 018-U2: no $var stops docker compose config"
+  else
+    echo "FAIL: 018-U2: expected a failure that names $var, got exit code $code"
+    echo "$out"
+    failed=1
+  fi
+done
+
+# Plan 018 U3: the default address policy refuses private targets and HTTP, and has no CIDR.
+grep -vE '^(EVENTS_WEBHOOKS_ALLOW_[A-Z_]*|EVENTS_WEBHOOKS_ALLOWED_[A-Z_]*)=' "$repo_root/tests/smoke.env" > "$tmp/env"
+u3_out="$(webhook_config "$tmp/env" | service_block events)"
+if printf '%s\n' "$u3_out" | grep -qF 'EVENTS_WEBHOOKS__ALLOW_PRIVATE_TARGETS: "false"' \
+  && printf '%s\n' "$u3_out" | grep -qF 'EVENTS_WEBHOOKS__ALLOW_INSECURE_HTTP: "false"' \
+  && printf '%s\n' "$u3_out" | grep -qE 'EVENTS_WEBHOOKS__ALLOWED_TARGET_CIDRS: ("")?$'; then
+  echo "ok: 018-U3: default webhook address policy is safe"
+else
+  echo "FAIL: 018-U3: the default webhook address policy is not safe"
+  printf '%s\n' "$u3_out" | grep WEBHOOKS
+  failed=1
+fi
+
+# Plan 018 U4: the receiver starts only with the profile. It has no published port, a digest, and only the network webhooks.
+grep -v '^COMPOSE_PROFILES=' "$repo_root/tests/smoke.env" > "$tmp/env"
+if webhook_config "$tmp/env" | grep -qF 'webhook-receiver:'; then
+  echo "FAIL: 018-U4: the receiver is in the default profiles"
+  failed=1
+else
+  u4_out="$(webhook_config "$tmp/env" --profile webhook-receiver | service_block webhook-receiver)"
+  if printf '%s\n' "$u4_out" | grep -qE 'image: .*@sha256:[0-9a-f]{64}' \
+    && ! printf '%s\n' "$u4_out" | grep -qE 'published|ports:' \
+    && [ "$(printf '%s\n' "$u4_out" | awk '/^    networks:/ {n = 1; next} n && /^      [a-z]/ {print $1} n && /^    [a-z]/ {n = 0}')" = "webhooks:" ]; then
+    echo "ok: 018-U4: the receiver is profile only, has a digest, no port, and only the network webhooks"
+  else
+    echo "FAIL: 018-U4: the receiver service is wrong"
+    echo "$u4_out"
+    failed=1
+  fi
+fi
+
+# Plan 018 U7: the network webhooks is internal. Only events and the receiver are members.
+full_out="$(webhook_config "$repo_root/tests/smoke.env")"
+if printf '%s\n' "$full_out" | awk '/^networks:/ {on = 1; next} /^[a-z]/ {on = 0} on' | awk '/^  webhooks:/ {w = 1; next} /^  [a-z]/ {w = 0} w' | grep -qF 'internal: true'; then
+  members="$(printf '%s\n' "$full_out" | awk '/^services:/ {on = 1; next} /^[a-z]/ {on = 0} on && /^  [a-z][a-z-]*:$/ {svc = $1} on && /^      webhooks:/ {print svc}' | tr -d ':' | sort | tr '\n' ' ')"
+  if [ "$members" = "events webhook-receiver " ]; then
+    echo "ok: 018-U7: the network webhooks is internal with only events and webhook-receiver"
+  else
+    echo "FAIL: 018-U7: members of the network webhooks: $members"
+    failed=1
+  fi
+else
+  echo "FAIL: 018-U7: the network webhooks is not internal"
+  failed=1
+fi
+
+# Review R1: the rotation override gives the old master keys as a Compose secret and not as a plain variable.
+# The base file has no previous keys. The override needs the file variable, and the plain variable is not set.
+base_out="$(webhook_config "$repo_root/tests/smoke.env" | service_block events)"
+rot_code=0
+rot_none="$(webhook_config "$repo_root/tests/smoke.env" -f compose.yaml -f compose.events-rotation.yaml)" || rot_code=$?
+rot_out="$(EVENTS_SECRETS_PREVIOUS_KEYS_FILE=./k webhook_config "$repo_root/tests/smoke.env" -f compose.yaml -f compose.events-rotation.yaml | service_block events)"
+if ! printf '%s\n' "$base_out" | grep -qF 'PREVIOUS_KEYS' \
+  && [ "$rot_code" -ne 0 ] && printf '%s\n' "$rot_none" | grep -qF 'EVENTS_SECRETS_PREVIOUS_KEYS_FILE' \
+  && printf '%s\n' "$rot_out" | grep -qF 'EVENTS_SECRETS__PREVIOUS_KEYS_FILE: /run/secrets/events_secrets_previous_keys' \
+  && printf '%s\n' "$rot_out" | grep -qF 'source: events_secrets_previous_keys' \
+  && ! printf '%s\n' "$rot_out" | grep -qE 'EVENTS_SECRETS__PREVIOUS_KEYS:'; then
+  echo "ok: R1: the rotation override uses the secret events_secrets_previous_keys"
+else
+  echo "FAIL: R1: the rotation override is wrong"
+  echo "$rot_none"
+  echo "$rot_out"
   failed=1
 fi
 rm -rf "$tmp"

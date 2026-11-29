@@ -272,7 +272,7 @@ services:
 
   events:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-events:0.2.1
+    image: ghcr.io/techorionai/constellation-events:0.3.0
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -307,9 +307,21 @@ services:
       EVENTS_AUTH__ALLOW_INSECURE_HTTP: "true"
       # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/compose.md.
       EVENTS_RETENTION__AUDIT_STREAM__PERIOD: ${AUDIT_STREAM_RETENTION:-24h}
+      # The master key of the secrets store. It wraps the signing secret of each webhook endpoint.
+      # The key is the Compose secret events_secrets_master_key. The key ID is not a secret.
+      EVENTS_SECRETS__MASTER_KEY_FILE: /run/secrets/events_secrets_master_key
+      EVENTS_SECRETS__MASTER_KEY_ID: ${EVENTS_SECRETS_MASTER_KEY_ID:?Set EVENTS_SECRETS_MASTER_KEY_ID in the env file}
+      # The address policy of the webhook endpoints. The defaults refuse private targets and HTTP.
+      # No setting allows a metadata address. See docs/compose.md before you change a value.
+      EVENTS_WEBHOOKS__ALLOW_PRIVATE_TARGETS: ${EVENTS_WEBHOOKS_ALLOW_PRIVATE_TARGETS:-false}
+      EVENTS_WEBHOOKS__ALLOW_INSECURE_HTTP: ${EVENTS_WEBHOOKS_ALLOW_INSECURE_HTTP:-false}
+      EVENTS_WEBHOOKS__ALLOWED_TARGET_CIDRS: ${EVENTS_WEBHOOKS_ALLOWED_TARGET_CIDRS:-}
+      # 10 (the image default) + 8 (EVENTS_WEBHOOKS__WORKERS default). The image needs 4 or more.
+      EVENTS_DATABASE__MAX_CONNS: "18"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     secrets:
       - events_client_key
+      - events_secrets_master_key
     # No published port. Only services on the network "services" call the events service.
     # The admin port 9090 stays unpublished.
     healthcheck:
@@ -318,8 +330,11 @@ services:
       timeout: 3s
       retries: 6
       start_period: 30s
+    # The network "webhooks" is internal. The events service shares it with the webhook receiver
+    # of the smoke test. A delivery to an external receiver goes out on the network "services".
     networks:
       - services
+      - webhooks
 
   audit:
     <<: *hardened
@@ -573,16 +588,37 @@ services:
     networks:
       - mail
 
-# Three networks. The network "mail" has only the email service and Mailpit.
+  # The receiver of the webhook smoke test. It starts only with the profile "webhook-receiver".
+  # It publishes no port and it is only on the internal network "webhooks". It logs each request
+  # as one JSON line. The tag is 43 (2026-10-24). The digest is the index digest of the tag.
+  webhook-receiver:
+    <<: *hardened
+    image: mendhak/http-https-echo@sha256:c4a81744e620ad3cfbffa97374c9c0e545bb3d132b07ebc7745cce6ddee745a1
+    profiles:
+      - webhook-receiver
+    restart: unless-stopped
+    read_only: true
+    environment:
+      LOG_WITHOUT_NEWLINE: "true"
+      HTTP_PORT: "8080"
+    tmpfs:
+      - /tmp
+    networks:
+      - webhooks
+
+# Four networks. The network "mail" has only the email service and Mailpit.
+# The network "webhooks" is internal. It has only the events service and the webhook receiver.
 # Only the collector is on both "services" and "observability".
 # A business service joins "services". It cannot reach Loki, Tempo, or Prometheus.
 networks:
   services:
   observability:
   mail:
+  webhooks:
+    internal: true
 
 # The master key file of identity, the client keys of the events, audit, helpdesk, and email services, and the master
-# key file of the email service. A file keeps its owner and mode (see docs/compose.md).
+# key files of the email and events services. A file keeps its owner and mode (see docs/compose.md).
 secrets:
   identity_master_key:
     file: ${IDENTITY_MASTER_KEY_FILE:?Set IDENTITY_MASTER_KEY_FILE in the env file}
@@ -596,6 +632,8 @@ secrets:
     file: ${EMAIL_CLIENT_KEY_FILE:?Set EMAIL_CLIENT_KEY_FILE in the env file}
   email_secrets_master_key:
     file: ${EMAIL_SECRETS_MASTER_KEY_FILE:?Set EMAIL_SECRETS_MASTER_KEY_FILE in the env file}
+  events_secrets_master_key:
+    file: ${EVENTS_SECRETS_MASTER_KEY_FILE:?Set EVENTS_SECRETS_MASTER_KEY_FILE in the env file}
 
 volumes:
   postgres-data:
