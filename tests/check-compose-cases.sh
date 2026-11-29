@@ -351,6 +351,25 @@ else
   echo "FAIL: 018-U7: the network webhooks is not internal"
   failed=1
 fi
+
+# Review R1: the rotation override gives the old master keys as a Compose secret and not as a plain variable.
+# The base file has no previous keys. The override needs the file variable, and the plain variable is not set.
+base_out="$(webhook_config "$repo_root/tests/smoke.env" | service_block events)"
+rot_code=0
+rot_none="$(webhook_config "$repo_root/tests/smoke.env" -f compose.yaml -f compose.events-rotation.yaml)" || rot_code=$?
+rot_out="$(EVENTS_SECRETS_PREVIOUS_KEYS_FILE=./k webhook_config "$repo_root/tests/smoke.env" -f compose.yaml -f compose.events-rotation.yaml | service_block events)"
+if ! printf '%s\n' "$base_out" | grep -qF 'PREVIOUS_KEYS' \
+  && [ "$rot_code" -ne 0 ] && printf '%s\n' "$rot_none" | grep -qF 'EVENTS_SECRETS_PREVIOUS_KEYS_FILE' \
+  && printf '%s\n' "$rot_out" | grep -qF 'EVENTS_SECRETS__PREVIOUS_KEYS_FILE: /run/secrets/events_secrets_previous_keys' \
+  && printf '%s\n' "$rot_out" | grep -qF 'source: events_secrets_previous_keys' \
+  && ! printf '%s\n' "$rot_out" | grep -qE 'EVENTS_SECRETS__PREVIOUS_KEYS:'; then
+  echo "ok: R1: the rotation override uses the secret events_secrets_previous_keys"
+else
+  echo "FAIL: R1: the rotation override is wrong"
+  echo "$rot_none"
+  echo "$rot_out"
+  failed=1
+fi
 rm -rf "$tmp"
 tmp=""
 

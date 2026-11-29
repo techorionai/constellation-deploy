@@ -1,0 +1,16 @@
+# Override file for the rotation of the events master key. It gives the old master keys to the events service
+# as the Compose secret events_secrets_previous_keys. Use it only during a rotation:
+# docker compose -f compose.yaml -f compose.events-rotation.yaml up -d
+# (see "Rotate the events master key" in docs/compose.md). Do not put an old key in a plain variable,
+# because docker inspect and docker compose config show a plain variable.
+# The file has one line in the form <id>:<base64>, or a comma list of such entries.
+services:
+  events:
+    environment:
+      EVENTS_SECRETS__PREVIOUS_KEYS_FILE: /run/secrets/events_secrets_previous_keys
+    secrets:
+      - events_secrets_previous_keys
+
+secrets:
+  events_secrets_previous_keys:
+    file: ${EVENTS_SECRETS_PREVIOUS_KEYS_FILE:?Set EVENTS_SECRETS_PREVIOUS_KEYS_FILE in the env file}

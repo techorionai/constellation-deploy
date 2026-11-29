@@ -271,7 +271,18 @@ openssl rand -base64 32 > secrets/events-master-key
 sudo chown 65532:65532 secrets/events-master-key && chmod 0400 secrets/events-master-key
 ```
 
-On Docker Desktop, use `chmod 0444` on the file and keep the mode `0700` on the folder `secrets/`. Keep a copy of the file in a safe place. A lost key makes all signing secrets unreadable. Never put the key in `.env` or in the repository. Do not change the key or the key ID without the rotation steps in `docs/configuration.md` of the events repository and the command `events rewrap-secrets`. The service never writes a signing secret or the key in a log. The response of a create shows the secret one time, so keep it in the receiver at once.
+On Docker Desktop, use `chmod 0444` on the file and keep the mode `0700` on the folder `secrets/`. Keep a copy of the file in a safe place. A lost key makes all signing secrets unreadable. Never put the key in `.env` or in the repository. Do not change the key or the key ID without the steps in "Rotate the events master key" below. The service never writes a signing secret or the key in a log. The response of a create shows the secret one time, so keep it in the receiver at once.
+
+#### Rotate the events master key
+
+The events service opens old records with the old master keys while you rotate. Give the old keys as a Compose secret file. Do not put an old key in `.env` or in a plain variable such as `EVENTS_SECRETS__PREVIOUS_KEYS`, because `docker inspect` and `docker compose config` show a plain variable. The override file `compose.events-rotation.yaml` sets `EVENTS_SECRETS__PREVIOUS_KEYS_FILE` to the secret `events_secrets_previous_keys`. Events `v0.3.0` supports this variable.
+
+1. Make a new key file and a new key ID, for example `k2`: `openssl rand -base64 32 > secrets/events-master-key-2`. Set the file owner and mode as for the first key file.
+2. Make the file `secrets/events-previous-keys` with one line `<old key ID>:<old key base64>`, for example `events-1:<base64 of the old key>`. Set the same owner and mode.
+3. In `.env`, set `EVENTS_SECRETS_MASTER_KEY_FILE=./secrets/events-master-key-2`, `EVENTS_SECRETS_MASTER_KEY_ID=k2`, and `EVENTS_SECRETS_PREVIOUS_KEYS_FILE=./secrets/events-previous-keys`.
+4. Start with the override file: `docker compose -f compose.yaml -f compose.events-rotation.yaml up -d events`. The service opens old records with the old key and writes new records with the new key.
+5. Run `docker compose -f compose.yaml -f compose.events-rotation.yaml exec events /events rewrap-secrets`. Run it again if `conflicts` is more than 0. Do not go on until `failed` is 0.
+6. Remove `EVENTS_SECRETS_PREVIOUS_KEYS_FILE` from `.env`. Start again with `docker compose up -d events`, with no override file. Delete the file `secrets/events-previous-keys` and keep a copy of the new key in a safe place.
 
 The other webhook settings stay at the defaults of the image: `EVENTS_WEBHOOKS__MAX_ENDPOINTS`, `SECRET_GRACE`, `WORKERS`, `ATTEMPT_TIMEOUT`, the retry intervals, `MAX_AGE`, and `DISABLE_AFTER`. See `docs/configuration.md` and `docs/webhooks.md` of the events repository.
 
@@ -280,7 +291,7 @@ The other webhook settings stay at the defaults of the image: `EVENTS_WEBHOOKS__
 The service checks the address of each connection after the DNS resolution. The rules have 3 groups.
 
 - Group 1 is always refused. It has the metadata addresses, multicast, reserved, and special ranges. **No setting allows a metadata address.**
-- Group 2 is the private ranges (for example `10.0.0.0/8` and `172.16.0.0/12`). It is refused by default. `EVENTS_WEBHOOKS_ALLOW_PRIVATE_TARGETS=true` allows it.
+- Group 2 is the private ranges (for example `10.0.0.0/8`, `172.16.0.0/12`, and `192.168.0.0/16`). It is refused by default. `EVENTS_WEBHOOKS_ALLOW_PRIVATE_TARGETS=true` allows it. An address in `EVENTS_WEBHOOKS_ALLOWED_TARGET_CIDRS` is also allowed.
 - Group 3 is loopback and link-local. It is refused unless the address is in `EVENTS_WEBHOOKS_ALLOWED_TARGET_CIDRS`.
 
 The defaults are `false`, `false`, and empty. A URL needs `https` unless `EVENTS_WEBHOOKS_ALLOW_INSECURE_HTTP=true`. Use `EVENTS_WEBHOOKS_ALLOW_PRIVATE_TARGETS=true` for a local install only. With it, an admin with the scope `events:webhook_endpoint:write` can make the events service send requests to all services and stores on the network `services`. If a receiver is on a private address, a narrow `EVENTS_WEBHOOKS_ALLOWED_TARGET_CIDRS` (for example the one `/32` of the receiver) is the safer setting. The service writes one `warn` log record at start when one of the 3 settings is not the default.
@@ -806,7 +817,7 @@ The release `v0.12.0` changes the events image from `0.2.1` to `0.3.0`. The new 
 4. Run `docker compose pull` and `docker compose up -d`. The events service applies its new migrations. They add tables only (the secrets, the outbox, the endpoints, and the deliveries).
 5. Give the role `events:webhook_admin` to an admin client (see "Service clients"), if you use webhooks.
 
-The pool of 18 connections is less than `SERVICE_DB_CONNECTION_LIMIT` (default 50), so `POSTGRES_MAX_CONNECTIONS` does not change. The upgrade adds no port and no Valkey user. Do not change the key or the key ID later without the rotation steps of the events repository.
+The pool of 18 connections is less than `SERVICE_DB_CONNECTION_LIMIT` (default 50), so `POSTGRES_MAX_CONNECTIONS` does not change. The upgrade adds no port and no Valkey user. Do not change the key or the key ID later without the steps in "Rotate the events master key".
 
 ### Roll back to v0.11.0
 
