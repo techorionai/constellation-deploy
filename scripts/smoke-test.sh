@@ -2027,6 +2027,12 @@ test_email_notification_endpoint() {
 # has no email:inbound:read, so the token has only the scope email:message:read and the call gives 403.
 test_email_inbound_refused() {
   local token out
+  # The token request for the scope email:inbound:read must fail, because the role sender lacks it.
+  if out="$(client_token smoke_email email "email:inbound:read")"; then
+    echo "identity gave a token with email:inbound:read to smoke_email"
+    return 1
+  fi
+  printf '%s' "$out" | grep -qF 'invalid_scope' || { echo "the scope request gave no invalid_scope: $out"; return 1; }
   token="$(client_token smoke_email email "email:message:read")" || { echo "$token"; return 1; }
   out="$(net_http email 8080 GET "/v1/inbound-messages" "$token" application/json)"
   [ "$(printf '%s

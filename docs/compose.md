@@ -303,7 +303,7 @@ The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` s
 
 - The email service is a service client (see "Service clients"). Make its key with `bash scripts/new-service-client.sh email events:producer`. The role `events:producer` lets the service register its 7 event types.
 - The audience of a token for the email service is `email`. A token of another audience gives 401. A token with too few scopes gives 403.
-- The roles are `sender` (send a message, read the own messages, read templates), `viewer` (the read permissions, also `email:message:read_all`), and `admin` (all 10 permissions). A principal with `email:message:read_all` reads the messages of all apps. Thus `viewer` and `admin` read the messages of all apps. Give a caller service the role `email:sender` only. The role `email:inbound_reader` is only for the helpdesk client. A principal with `email:inbound:read` reads all inbound email of the install, for all apps.
+- The roles are `sender` (send a message, read the own messages, read templates), `viewer` (the read permissions, also `email:message:read_all`), and `admin` (all 10 permissions, also `email:inbound:read`). A principal with `email:message:read_all` reads the messages of all apps. Thus `viewer` and `admin` read the messages of all apps. Give a caller service the role `email:sender` only. The role `email:inbound_reader` is only for the helpdesk client. A principal with `email:inbound:read` reads all inbound email of the install, for all apps. The role `email:admin` has this permission. Give `email:admin` only to operators who can read all customer mail.
 - Before a send, an admin must make a sender rule for the app of the caller and the domain of the `from` address, and the template if the send uses one. Without a sender rule, a send gives 422 `sender_not_allowed`.
 - The email pool has 15 connections (`EMAIL_DATABASE__MAX_CONNS`): 10, 4 for the send workers, and 1 for the inbound concurrency. The rule is `10 + workers + inbound concurrency`. 15 is less than `SERVICE_DB_CONNECTION_LIMIT` (default 50), so `POSTGRES_MAX_CONNECTIONS` does not change. The image defaults apply to the workers (4) and to the age limit of a message (`12h`).
 - The email service has a send queue in Valkey. The queue uses one Lua script, so the user `email` needs `EVAL` and `EVALSHA`. `provision/valkey.sh` gives `+eval +evalsha` only to the names in `VALKEY_SCRIPTING_SERVICES`. Valkey checks each command and each key of the script against the ACL of the user, so the script cannot touch a key of another service. `-function` and the other `@scripting` commands stay refused. Each name in the list must be in `CONSTELLATION_SERVICES`. Otherwise the provisioner stops with an error. If `email` is in `CONSTELLATION_SERVICES`, it must also be in `VALKEY_SCRIPTING_SERVICES`. Otherwise the provisioner stops with an error, because the send queue would fail with `NOPERM` while the service shows healthy.
@@ -422,7 +422,7 @@ The email service can receive email through Amazon SES. It stores each raw messa
 - `EMAIL_INBOUND_ENABLED=true`.
 - The override file `compose.ses.yaml` and the TLS reverse proxy of "SES provider".
 
-Inbound email is off by default. An SMTP install needs no inbound variable and no SES variable. No inbound variable is required with `:?`. The inbound lines in `.env.example` are comments.
+Inbound email is off by default. An SMTP install needs no inbound variable and no SES variable. No inbound variable is required with `:?`. The inbound lines in `.env.example` are comments. If you set `EMAIL_INBOUND_ENABLED=true` with `EMAIL_PROVIDER=smtp`, the service starts and needs no S3 variable. It receives no message, because the provider `smtp` has no receiving path.
 
 The inbound notices from SNS use the same path as the delivery notices: `POST /v1/provider-notifications/ses`. The proxy rule does not change. The read API (`/v1/inbound-messages`) stays on the network `services`. Do not forward it from the internet. The helpdesk reads the messages on the internal network.
 
@@ -445,18 +445,18 @@ The inbound notices from SNS use the same path as the delivery notices: `POST /v
 
 Compose does not pass the settings with the `.env` name "None". The image defaults apply. If you change `EMAIL_INBOUND__CONCURRENCY`, also change `EMAIL_DATABASE__MAX_CONNS` in `compose.yaml` to `10 + workers + inbound concurrency`. The service does not start with a smaller pool when inbound is on. The service also does not start if `EMAIL_INBOUND__MAX_AGE` (`24h`) is not less than the retention. Use `72h` for the retention (the image default).
 
-Storage estimate. The database keeps each raw inbound message for the retention period. The estimate is the mail volume for 3 days times the average message size, plus the parsed parts. A message can have up to 40 MiB. If the disk is small, lower `EMAIL_INBOUND_MAX_MESSAGE_BYTES` or the retention.
+Storage estimate. The database keeps each raw inbound message for the retention period. The estimate is the mail volume for 3 days times the average message size, plus the parsed parts. A message can have up to 40 MiB. The service has no limit on the total volume. For example, 100 messages of 39 MiB use about 3.8 GB for 3 days. Limit the volume at SES: use the recipient condition of the receipt rule (step 8), monitor the free disk space of the PostgreSQL volume, and set an alert. If the disk is small, lower `EMAIL_INBOUND_MAX_MESSAGE_BYTES` or the retention.
 
 AWS setup steps for receiving. Do them in this order. The SNS subscription must exist before SES sends a notice. The bucket policy must exist before you save the receipt rule.
 
-1. Make an S3 bucket with default encryption (SSE-S3 or SSE-KMS) and a lifecycle rule that deletes objects after 3 days or more.
-2. Add a bucket policy that permits `s3:PutObject` for the service principal `ses.amazonaws.com`, with the conditions `AWS:SourceAccount` and `AWS:SourceArn`.
-3. Make an SNS topic with `SignatureVersion` `2`. Give it a policy that permits `sns:Publish` for `ses.amazonaws.com` with the condition `AWS:SourceAccount`. The delivery topic of "AWS setup steps" step 2 has the same policy, and you can use it. Each topic ARN must be in `EMAIL_SES_SNS_TOPIC_ARNS` (a maximum of 10).
+1. Make an S3 bucket for inbound mail only. Do not share it with other data. Turn on S3 Block Public Access and default encryption (SSE-S3 or SSE-KMS). Add a lifecycle rule that deletes objects after 3 days or more. Add a bucket policy statement that denies all requests with `aws:SecureTransport` `false`.
+2. Add a bucket policy that permits `s3:PutObject` for the service principal `ses.amazonaws.com`, with the conditions `AWS:SourceAccount` and `AWS:SourceArn`. The resource is `arn:aws:s3:::<bucket>/<prefix>*`. The prefix must not be empty (for example `inbound/`).
+3. Make an SNS topic with `SignatureVersion` `2`. Use a topic for inbound mail only. Give it a policy that permits `sns:Publish` for `ses.amazonaws.com` with the conditions `AWS:SourceAccount` and `AWS:SourceArn` (the ARN of the SES receipt rule set). Add no other `sns:Publish` permission. Then no other principal of the account can publish a forged notice. Each topic ARN must be in `EMAIL_SES_SNS_TOPIC_ARNS` (a maximum of 10).
 4. Make the HTTPS subscription to `https://<public host>/v1/provider-notifications/ses`.
 5. Set the topic ARN in `EMAIL_SES_SNS_TOPIC_ARNS`. Set `EMAIL_SES_INBOUND_S3_BUCKET`, `EMAIL_SES_INBOUND_S3_PREFIX`, and `EMAIL_INBOUND_ENABLED=true` in `.env`. Run `docker compose -f compose.yaml -f compose.ses.yaml up -d email`.
-6. Give the IAM role of the service `s3:GetObject` on the bucket and the prefix.
+6. Give the IAM role of the service one statement: `s3:GetObject` on the resource `arn:aws:s3:::<bucket>/<prefix>*` only. Name the role of the service as the principal. Give no other S3 permission. The service reads any key that a notice names, so the grant limits what the service can read.
 7. Verify the receiving domain in SES. Add the MX record of the SES receiving endpoint for the region.
-8. Make the receipt rule with an S3 action (the bucket and the prefix) and the SNS topic. Do not set a KMS key on the S3 action.
+8. Make the receipt rule. Set `ScanEnabled` to `true` (spam and virus scan). Set a recipient condition with the support addresses only. Add an S3 action (the bucket and the prefix) and the SNS topic. Do not set a KMS key on the S3 action. Without the scan, the service stores a message with the virus verdict `none` and publishes it. The service stops a message only for the verdict `fail`.
 
 SES receiving is available only in some AWS regions. See `https://docs.aws.amazon.com/ses/latest/dg/regions.html` for the list. The bucket can be in another region (`EMAIL_SES_INBOUND_S3_REGION`).
 
@@ -775,7 +775,7 @@ The pool of 15 connections is less than `SERVICE_DB_CONNECTION_LIMIT` (default 5
 2. Check out the release `v0.10.0`. It has the email image `0.2.0`.
 3. Run `docker compose up -d`.
 4. Remove the inbound lines from `.env`.
-5. The table `inbound_messages` stays. The image `0.2.0` does not use it. The migrate package reports the database as ahead and applies no migration, so the image `0.2.0` starts.
+5. The table `inbound_messages` stays and keeps customer mail with no retention, because the image `0.2.0` has no retention job for it. Before the rollback, stop inbound (step 1) and let the processor finish the pending messages. Make sure that the helpdesk has its copy. Then run `DELETE FROM inbound_messages` in the database `email`. The image `0.2.0` does not use the table. The migrate package reports the database as ahead and applies no migration, so the image `0.2.0` starts.
 
 ## Upgrade from v0.9.0 to v0.10.0
 

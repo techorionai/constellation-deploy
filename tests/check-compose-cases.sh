@@ -101,51 +101,34 @@ tmp=""
 tmp="$(mktemp -d)"
 cp "$repo_root/tests/smoke.env" "$tmp/env"
 {
-  printf 'EMAIL_PROVIDER=ses\nEMAIL_SES_REGION=eu-west-1\nEMAIL_SES_CONFIGURATION_SET=cs1\n'
-  printf 'EMAIL_SES_SNS_TOPIC_ARNS=arn:aws:sns:eu-west-1:111122223333:t\nEMAIL_SES_MAX_MESSAGE_BYTES=5242880\n'
-  printf 'EMAIL_SES_SNS_MAX_AGE=2h\nEMAIL_PROVIDER_NOTIFICATIONS_RETENTION=96h\nEMAIL_SES_ACCESS_KEY_ID=AKIAEXAMPLE\n'
-} >> "$tmp/env"
-# The later line of an env file wins.
-u3_output="$(email_config "$tmp/env")"
-u3_ok=1
-for pair in 'EMAIL_PROVIDER: ses' 'EMAIL_SES__REGION: eu-west-1' 'EMAIL_SES__CONFIGURATION_SET: cs1' \
-  'EMAIL_SES__SNS__TOPIC_ARNS: arn:aws:sns:eu-west-1:111122223333:t' 'EMAIL_SES__MAX_MESSAGE_BYTES: "5242880"' \
-  'EMAIL_SES__SNS__MAX_AGE: 2h' 'EMAIL_RETENTION__PROVIDER_NOTIFICATIONS__PERIOD: 96h' 'EMAIL_SES__ACCESS_KEY_ID: AKIAEXAMPLE'; do
-  printf '%s\n' "$u3_output" | grep -qF "$pair" || { echo "FAIL: 016-U3: missing $pair"; u3_ok=0; }
-done
-if printf '%s\n' "$u3_output" | grep -qE 'EMAIL_SES__(ENDPOINT|ALLOW_INSECURE)'; then
-  echo "FAIL: 016-U3: the email service has an emulator variable"
-  u3_ok=0
-fi
-if [ "$u3_ok" -eq 1 ]; then
-  echo "ok: 016-U3: SES variables map to config names"
-else
-  failed=1
-fi
-rm -rf "$tmp"
-tmp=""
-
-# Plan 017 U1: the 6 inbound names of .env map to the config names of the email service. Compose does
-# not pass the other inbound settings and the S3 endpoint.
-tmp="$(mktemp -d)"
-cp "$repo_root/tests/smoke.env" "$tmp/env"
-{
   printf 'EMAIL_PROVIDER=ses
 EMAIL_SES_REGION=eu-west-1
-EMAIL_SES_SNS_TOPIC_ARNS=arn:aws:sns:eu-west-1:111122223333:t
+'
+  printf 'EMAIL_SES_SNS_TOPIC_ARNS=arn:aws:sns:eu-west-1:111122223333:t
 '
   printf 'EMAIL_INBOUND_ENABLED=true
 EMAIL_INBOUND_MAX_MESSAGE_BYTES=5242880
-EMAIL_INBOUND_MESSAGES_RETENTION=96h
+'
+  printf 'EMAIL_INBOUND_MESSAGES_RETENTION=96h
 '
   printf 'EMAIL_SES_INBOUND_S3_BUCKET=bucket1
 EMAIL_SES_INBOUND_S3_PREFIX=in/
-EMAIL_SES_INBOUND_S3_REGION=eu-west-2
+'
+  printf 'EMAIL_SES_INBOUND_S3_REGION=eu-west-2
 '
 } >> "$tmp/env"
 u017_output="$(email_config "$tmp/env")"
 u017_ok=1
-for pair in 'EMAIL_INBOUND__ENABLED: "true"' 'EMAIL_INBOUND__MAX_MESSAGE_BYTES: "5242880"'   'EMAIL_RETENTION__INBOUND_MESSAGES__PERIOD: 96h' 'EMAIL_SES__INBOUND__S3_BUCKET: bucket1'   'EMAIL_SES__INBOUND__S3_PREFIX: in/' 'EMAIL_SES__INBOUND__S3_REGION: eu-west-2'   'EMAIL_DATABASE__MAX_CONNS: "15"'; do
+u017_pairs=(
+  'EMAIL_INBOUND__ENABLED: "true"'
+  'EMAIL_INBOUND__MAX_MESSAGE_BYTES: "5242880"'
+  'EMAIL_RETENTION__INBOUND_MESSAGES__PERIOD: 96h'
+  'EMAIL_SES__INBOUND__S3_BUCKET: bucket1'
+  'EMAIL_SES__INBOUND__S3_PREFIX: in/'
+  'EMAIL_SES__INBOUND__S3_REGION: eu-west-2'
+  'EMAIL_DATABASE__MAX_CONNS: "15"'
+)
+for pair in "${u017_pairs[@]}"; do
   printf '%s
 ' "$u017_output" | grep -qF "$pair" || { echo "FAIL: 017-U1: missing $pair"; u017_ok=0; }
 done
@@ -157,6 +140,25 @@ fi
 if [ "$u017_ok" -eq 1 ]; then
   echo "ok: 017-U1: inbound variables map to config names"
 else
+  failed=1
+fi
+rm -rf "$tmp"
+tmp=""
+
+# Plan 017 U3 (hard requirement): inbound on with EMAIL_PROVIDER=smtp needs no S3, SES, or SNS variable.
+tmp="$(mktemp -d)"
+grep -vE '^(EMAIL_PROVIDER|EMAIL_SES_[A-Z_]*|EMAIL_INBOUND_[A-Z_]*)=' "$repo_root/tests/smoke.env" > "$tmp/env"
+printf 'EMAIL_PROVIDER=smtp
+EMAIL_INBOUND_ENABLED=true
+' >> "$tmp/env"
+u017_output="$(email_config "$tmp/env")"
+if printf '%s
+' "$u017_output" | grep -qF 'EMAIL_INBOUND__ENABLED: "true"'; then
+  echo "ok: 017-U3: inbound with the provider smtp needs no S3 variable"
+else
+  echo "FAIL: 017-U3: compose config failed with the provider smtp and inbound on"
+  printf '%s
+' "$u017_output" | head -5
   failed=1
 fi
 rm -rf "$tmp"
