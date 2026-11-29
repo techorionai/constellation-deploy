@@ -1975,15 +1975,24 @@ test_email_secret() {
   poll 120 email_ready || { echo "email /readyz is not 200 after the restart"; return 1; }
 }
 
-# E12: the email service port and the Mailpit port are on 127.0.0.1. Mailpit is on the network
-# "mail" only, so the container postgres on the network "services" cannot reach it.
+# E12: the base install publishes no email port. The override file compose.ses.yaml publishes the
+# port on 127.0.0.1 by default. The Mailpit port is on 127.0.0.1. Mailpit is on the network "mail"
+# only, so the container postgres on the network "services" cannot reach it.
 test_email_ports() {
   local mapping
-  mapping="$(dc port email 8080 | tr -d '\r' | head -n 1)"
-  case "$mapping" in
-    127.0.0.1:*) ;;
-    *) echo "the email port mapping is: $mapping"; return 1 ;;
-  esac
+  mapping="$(dc port email 8080 2>/dev/null | tr -d '\r' | head -n 1)"
+  if [ -n "$mapping" ]; then
+    echo "the base install publishes the email port: $mapping"
+    return 1
+  fi
+  if ! dc -f compose.yaml -f compose.ses.yaml config 2>/dev/null | tr -d '\r' | awk '
+    /^  email:/ { in_email = 1; next }
+    /^  [a-z]/ { in_email = 0 }
+    in_email && /host_ip: 127\.0\.0\.1/ { found = 1 }
+    END { exit !found }'; then
+    echo "compose.ses.yaml does not publish the email port on 127.0.0.1"
+    return 1
+  fi
   mapping="$(dc port mailpit 8025 | tr -d '\r' | head -n 1)"
   case "$mapping" in
     127.0.0.1:*) ;;
@@ -2002,8 +2011,7 @@ test_email_notification_endpoint() {
   local provider out
   for provider in ses smtp; do
     out="$(net_http email 8080 POST "/v1/provider-notifications/$provider" "" text/plain '{}')"
-    [ "$(printf '%s
-' "$out" | http_status_of)" = "403" ] || { echo "the provider $provider gave: $out"; return 1; }
+    [ "$(printf '%s\n' "$out" | http_status_of)" = "403" ] || { echo "the provider $provider gave: $out"; return 1; }
     printf '%s' "$out" | grep -qF 'notification_refused' || { echo "no notification_refused for $provider in: $out"; return 1; }
   done
 }

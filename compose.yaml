@@ -521,11 +521,9 @@ services:
     secrets:
       - email_client_key
       - email_secrets_master_key
-    # The port is for the SES notification endpoint. A TLS reverse proxy on the host forwards only
-    # POST /v1/provider-notifications/ses from the internet (see docs/compose.md). The admin port
-    # 9090 stays unpublished.
-    ports:
-      - "${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}:8080"
+    # This file publishes no email port, so an SMTP install has no host port for the email service.
+    # The file compose.ses.yaml publishes the port for the SES notification endpoint (see docs/compose.md).
+    # The admin port 9090 stays unpublished.
     healthcheck:
       test: ["CMD", "/email", "healthcheck"]
       interval: 10s
