@@ -6,6 +6,7 @@
 
 - Docker Engine with Docker Compose 2.38 or later.
 - `openssl` to make passwords, the master key of identity, and the client keys of services.
+- `jq` for the smoke test of the webhooks.
 
 ## Install
 
@@ -67,6 +68,10 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | `EVENTS_DB_PASSWORD`, `EVENTS_DB_PASSWORD_URLENCODED`, `EVENTS_VALKEY_PASSWORD` | none | Database and Valkey passwords of the events service. The second value is the URL-encoded form of the first. |
 | `EVENTS_CLIENT_KEY_FILE` | none | Path of the client key file of the events service on the host. |
 | `EVENTS_CLIENT_KEY_ID` | none | ID of the client key. It is not a secret. |
+| `EVENTS_SECRETS_MASTER_KEY_FILE`, `EVENTS_SECRETS_MASTER_KEY_ID` | none | Path of the master key file of the events service on the host, and the ID of the key. The ID is not a secret. See "Webhook endpoints". |
+| `EVENTS_WEBHOOKS_ALLOW_PRIVATE_TARGETS` | `false` | Lets a webhook endpoint point to a private address. For a local install only. See "Webhook address policy". |
+| `EVENTS_WEBHOOKS_ALLOW_INSECURE_HTTP` | `false` | Lets a webhook endpoint have an `http` URL. For a local install and tests only. |
+| `EVENTS_WEBHOOKS_ALLOWED_TARGET_CIDRS` | empty | CIDR list of private prefixes that endpoints can reach. See "Webhook address policy". |
 | `AUDIT_DB_PASSWORD`, `AUDIT_DB_PASSWORD_URLENCODED`, `AUDIT_VALKEY_PASSWORD` | none | Database and Valkey passwords of the audit service. The second value is the URL-encoded form of the first. |
 | `AUDIT_CLIENT_KEY_FILE` | none | Path of the client key file of the audit service on the host. |
 | `AUDIT_CLIENT_KEY_ID` | none | ID of the client key. It is not a secret. |
@@ -116,11 +121,12 @@ Do not publish other ports. This includes the OTLP ports of the collector (4317 
 
 ## Networks
 
-The base has three networks.
+The base has four networks.
 
 - `services` has `postgres`, `valkey`, the two provisioning services, `otel-collector`, `identity`, `events`, `audit`, `helpdesk`, `email`, and each later platform service.
 - `mail` has `email` and `mailpit` only. Mailpit has no login, so a platform service must not reach it.
 - `observability` has `otel-collector`, `prometheus`, `loki`, `tempo`, and `grafana`.
+- `webhooks` is an internal network (`internal: true`). It has `events` and `webhook-receiver` only. The receiver is the test receiver of the smoke test (profile `webhook-receiver`). It has no published port and no access to the stores, to the admin ports, or to the other services.
 
 Only the collector is on both `services` and `observability`. A platform service cannot reach Loki, Tempo, or Prometheus, so it cannot read the telemetry of other services. The observability containers cannot reach PostgreSQL or Valkey.
 
@@ -244,13 +250,42 @@ The command prints the link and deletes the earlier unused links. Run it again t
 
 ## Events service
 
-The service `events` is the events service of the platform. It uses the image `ghcr.io/techorionai/constellation-events:0.2.1`, the database `events`, and the Valkey user `events`. It has no published port. Only services on the network `services` call it. Its admin port `9090` is not published.
+The service `events` is the events service of the platform. It uses the image `ghcr.io/techorionai/constellation-events:0.3.0`, the database `events`, and the Valkey user `events`. It has no published port. Only services on the network `services` call it. Its admin port `9090` is not published.
 
 - The events service is the first service client in Compose. It gets tokens from identity with a client key (see "Service clients"). It reads the private key as the Compose secret `events_client_key` from the file `EVENTS_CLIENT_KEY_FILE`.
 - It starts after identity is healthy. It is ready only after it publishes its manifest to identity with a client credentials token. If `readyz` does not give 200, examine `EVENTS_CLIENT_KEY_ID` and the clients file first.
 - The events service has no role. The implicit role `identity:service` lets it publish its manifest.
 - Compose sets the three `ALLOW_INSECURE_HTTP` options of the service to `true`, because the internal network has no TLS. The audience `events` is set in the code of the service.
 - The Grafana alert rule for the consumer lag and the dashboards are out of scope. The service sends the lag metric.
+- The image `0.3.0` adds outgoing webhooks. See "Webhook endpoints".
+- The pool `EVENTS_DATABASE__MAX_CONNS` is 18: the image default 10 and 8 for the delivery workers (`EVENTS_WEBHOOKS__WORKERS`, default 8). The image needs 4 or more. The value is less than `SERVICE_DB_CONNECTION_LIMIT` (default 50), so `POSTGRES_MAX_CONNECTIONS` does not change.
+
+### Webhook endpoints
+
+An admin makes webhook endpoints with the API of the events service. The service sends a signed request to the URL of an endpoint for each matching event. The role `events:webhook_admin` gives the permissions to manage endpoints and to read the delivery log. Give the role only to a trusted admin client with `scripts/new-service-client.sh <name> events:webhook_admin`. The read operations return the URL of each receiver, and the URL can hold a token.
+
+The service stores the signing secret of each endpoint, wrapped with a master key. Set `EVENTS_SECRETS_MASTER_KEY_FILE` and `EVENTS_SECRETS_MASTER_KEY_ID` in `.env`. The key is the Compose secret `events_secrets_master_key`. The service does not start without it. Make the key and set the mode like the master key of the email service (see "Master key and SMTP password"):
+
+```sh
+openssl rand -base64 32 > secrets/events-master-key
+sudo chown 65532:65532 secrets/events-master-key && chmod 0400 secrets/events-master-key
+```
+
+On Docker Desktop, use `chmod 0444` on the file and keep the mode `0700` on the folder `secrets/`. Keep a copy of the file in a safe place. A lost key makes all signing secrets unreadable. Never put the key in `.env` or in the repository. Do not change the key or the key ID without the rotation steps in `docs/configuration.md` of the events repository and the command `events rewrap-secrets`. The service never writes a signing secret or the key in a log. The response of a create shows the secret one time, so keep it in the receiver at once.
+
+The other webhook settings stay at the defaults of the image: `EVENTS_WEBHOOKS__MAX_ENDPOINTS`, `SECRET_GRACE`, `WORKERS`, `ATTEMPT_TIMEOUT`, the retry intervals, `MAX_AGE`, and `DISABLE_AFTER`. See `docs/configuration.md` and `docs/webhooks.md` of the events repository.
+
+#### Webhook address policy
+
+The service checks the address of each connection after the DNS resolution. The rules have 3 groups.
+
+- Group 1 is always refused. It has the metadata addresses, multicast, reserved, and special ranges. **No setting allows a metadata address.**
+- Group 2 is the private ranges (for example `10.0.0.0/8` and `172.16.0.0/12`). It is refused by default. `EVENTS_WEBHOOKS_ALLOW_PRIVATE_TARGETS=true` allows it.
+- Group 3 is loopback and link-local. It is refused unless the address is in `EVENTS_WEBHOOKS_ALLOWED_TARGET_CIDRS`.
+
+The defaults are `false`, `false`, and empty. A URL needs `https` unless `EVENTS_WEBHOOKS_ALLOW_INSECURE_HTTP=true`. Use `EVENTS_WEBHOOKS_ALLOW_PRIVATE_TARGETS=true` for a local install only. With it, an admin with the scope `events:webhook_endpoint:write` can make the events service send requests to all services and stores on the network `services`. If a receiver is on a private address, a narrow `EVENTS_WEBHOOKS_ALLOWED_TARGET_CIDRS` (for example the one `/32` of the receiver) is the safer setting. The service writes one `warn` log record at start when one of the 3 settings is not the default.
+
+The network `services` has external access, so the events service can send to a receiver on the internet. Use a firewall rule on the host if you must limit the destinations.
 
 ## Event stream ACL
 
@@ -690,7 +725,9 @@ bash scripts/smoke-test.sh           # Live containers. Takes some minutes.
 
 Check 3 reads the published ports of `compose.yaml` alone and of `compose.yaml` with `compose.ses.yaml`. Check 10 stops an AWS credential variable in `compose.yaml`, `compose.ses.yaml`, and `.env.example`. Check 11 runs `docker compose config` for the provider `smtp` with no SES variable, and for the provider `ses` with no SMTP variable.
 
-Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the 12 exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, `AUDIT_CLIENT_KEY_ID`, `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, and `EMAIL_SECRETS_MASTER_KEY_ID` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
+Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the 14 exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, `AUDIT_CLIENT_KEY_ID`, `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID`, `EVENTS_SECRETS_MASTER_KEY_FILE`, and `EVENTS_SECRETS_MASTER_KEY_ID` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
+
+The smoke test starts the profile `webhook-receiver`. The receiver is the image `mendhak/http-https-echo`, pinned with a digest, on the internal network `webhooks`. `tests/smoke.env` allows private targets and HTTP for the smoke install only, so the events service can send to the receiver. The test sends a real webhook, checks its signature, the audit entry, a permission failure, and the refusal of a metadata address.
 
 Run `scripts/smoke-test.sh` directly on the host, not under `act`. A relative bind mount does not work under `act` with a Docker Desktop host. The script uses the project name `constellation-smoke` and the values of `tests/smoke.env`. The values in this file are for tests only. The script removes its containers and volumes at the end.
 
@@ -758,6 +795,25 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.11.0 to v0.12.0
+
+The release `v0.12.0` changes the events image from `0.2.1` to `0.3.0`. The new image has outgoing webhooks. It needs a master key for the signing secrets, and `EVENTS_DATABASE__MAX_CONNS` changes from 10 to 18. Do these steps in this order:
+
+1. Get the files of the release `v0.12.0`.
+2. Make the master key file of the events service (see "Webhook endpoints"). Keep a backup of the file.
+3. In `.env`, add `EVENTS_SECRETS_MASTER_KEY_FILE` and `EVENTS_SECRETS_MASTER_KEY_ID`. The 3 `EVENTS_WEBHOOKS_*` variables are optional. Leave them out for the safe defaults.
+4. Run `docker compose pull` and `docker compose up -d`. The events service applies its new migrations. They add tables only (the secrets, the outbox, the endpoints, and the deliveries).
+5. Give the role `events:webhook_admin` to an admin client (see "Service clients"), if you use webhooks.
+
+The pool of 18 connections is less than `SERVICE_DB_CONNECTION_LIMIT` (default 50), so `POSTGRES_MAX_CONNECTIONS` does not change. The upgrade adds no port and no Valkey user. Do not change the key or the key ID later without the rotation steps of the events repository.
+
+### Roll back to v0.11.0
+
+1. Check out the release `v0.11.0`. It has the events image `0.2.1`. The image ignores the new variables.
+2. Run `docker compose up -d`.
+3. The new tables stay (expand only). The migrate package reports the database as ahead and applies no migration, so the image `0.2.1` starts. The old image sends no webhook, so the endpoints stay stored and idle.
+4. Keep the master key file for a later upgrade. Without it, the stored signing secrets are unreadable.
 
 ## Upgrade from v0.10.0 to v0.11.0
 
