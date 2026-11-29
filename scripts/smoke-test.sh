@@ -1752,7 +1752,7 @@ test_mcp_audience() {
   [ "$before" = "$after" ] || { echo "the audit entries of the MCP channel changed from $before to $after"; return 1; }
 }
 
-# The email service and Mailpit. The checks E1 to E14 use the clients smoke_email (role sender),
+# The email service and Mailpit. The checks E1 to E16 use the clients smoke_email (role sender),
 # smoke_email_admin (role admin), and smoke_helpdesk. The state of one check for a later check
 # is in files in $key_dir, because run_check runs each check in a subshell.
 
@@ -1891,14 +1891,14 @@ email_event_in_stream() {
     grep -F "\"type\": \"email.message.sent\"" | grep -qF "\"subject\": \"messages/$email_message_id\""
 }
 
-# E7: the event catalog has the 6 types of the email service. The event stream of the email service
+# E7: the event catalog has the 7 types of the email service. The event stream of the email service
 # has the sent event of the message of E4.
 test_email_events() {
   local token out type
   token="$(client_token smoke_helpdesk events "events:catalog:read")" || { echo "$token"; return 1; }
   out="$(net_http events 8080 GET "/v1/event-types?app=email&pageSize=10" "$token" application/json)"
   for type in email.message.sent email.message.failed email.message.suppressed \
-    email.message.delivered email.message.bounced email.message.complained; do
+    email.message.delivered email.message.bounced email.message.complained email.inbound.received; do
     if ! printf '%s' "$out" | grep -qF "\"$type\""; then
       echo "the event catalog has no type $type: $out"
       return 1
@@ -2021,6 +2021,30 @@ test_email_notification_endpoint() {
     [ "$(printf '%s\n' "$out" | http_status_of)" = "403" ] || { echo "the provider $provider gave: $out"; return 1; }
     printf '%s' "$out" | grep -qF 'notification_refused' || { echo "no notification_refused for $provider in: $out"; return 1; }
   done
+}
+
+# E15: the read API of inbound messages refuses the token of smoke_email (role sender). The role sender
+# has no email:inbound:read, so the token has only the scope email:message:read and the call gives 403.
+test_email_inbound_refused() {
+  local token out
+  # The token request for the scope email:inbound:read must fail, because the role sender lacks it.
+  if out="$(client_token smoke_email email "email:inbound:read")"; then
+    echo "identity gave a token with email:inbound:read to smoke_email"
+    return 1
+  fi
+  printf '%s' "$out" | grep -qF 'invalid_scope' || { echo "the scope request gave no invalid_scope: $out"; return 1; }
+  token="$(client_token smoke_email email "email:message:read")" || { echo "$token"; return 1; }
+  out="$(net_http email 8080 GET "/v1/inbound-messages" "$token" application/json)"
+  [ "$(printf '%s
+' "$out" | http_status_of)" = "403" ] || { echo "GET /v1/inbound-messages with a sender token gave: $out"; return 1; }
+}
+
+# E16: the read API of inbound messages gives 401 for a request with no token.
+test_email_inbound_no_token() {
+  local out
+  out="$(net_http email 8080 GET "/v1/inbound-messages" "" application/json)"
+  [ "$(printf '%s
+' "$out" | http_status_of)" = "401" ] || { echo "GET /v1/inbound-messages with no token gave: $out"; return 1; }
 }
 
 # E13: the log of the email service has no address, no subject, no key, no token, and no password.
@@ -2175,6 +2199,8 @@ run_check "E10: email refuses a token for another audience" test_email_audience
 run_check "E11: SMTP password in the secrets store" test_email_secret
 run_check "E12: ports of email and Mailpit" test_email_ports
 run_check "E14: notification endpoint refuses a provider that is not configured" test_email_notification_endpoint
+run_check "E15: inbound read API refuses a sender token" test_email_inbound_refused
+run_check "E16: inbound read API needs a token" test_email_inbound_no_token
 run_check "E13: no secret, address, or subject in the email log" test_email_no_secret_in_logs
 
 if [ "${#failures[@]}" -ne 0 ]; then
