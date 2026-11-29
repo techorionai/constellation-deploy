@@ -443,7 +443,7 @@ services:
 
   email:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-email:0.2.0
+    image: ghcr.io/techorionai/constellation-email:0.3.0
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -460,8 +460,9 @@ services:
     environment:
       EMAIL_DATABASE__URL: postgres://email:${EMAIL_DB_PASSWORD_URLENCODED:?Set EMAIL_DB_PASSWORD_URLENCODED}@postgres:5432/email?sslmode=disable
       EMAIL_DATABASE__NAME: email
-      # The pool rule is MaxConns = 10 + EMAIL_WORKER__CONCURRENCY. The default concurrency is 4.
-      EMAIL_DATABASE__MAX_CONNS: "14"  # 10 + 4 workers
+      # The pool rule is MaxConns = 10 + EMAIL_WORKER__CONCURRENCY + EMAIL_INBOUND__CONCURRENCY when
+      # inbound is on. The default concurrency is 4 and the inbound default is 1.
+      EMAIL_DATABASE__MAX_CONNS: "15"  # 10 + 4 workers + 1 inbound
       EMAIL_VALKEY__ADDRESS: valkey:6379
       EMAIL_VALKEY__USERNAME: email
       EMAIL_VALKEY__PASSWORD: ${EMAIL_VALKEY_PASSWORD:?Set EMAIL_VALKEY_PASSWORD in the env file}
@@ -511,6 +512,16 @@ services:
       EMAIL_SES__SNS__MAX_AGE: ${EMAIL_SES_SNS_MAX_AGE:-}
       EMAIL_SES__ACCESS_KEY_ID: ${EMAIL_SES_ACCESS_KEY_ID:-}
       EMAIL_RETENTION__PROVIDER_NOTIFICATIONS__PERIOD: ${EMAIL_PROVIDER_NOTIFICATIONS_RETENTION:-}
+      # Inbound email. It is off by default (the image default of EMAIL_INBOUND__ENABLED is false).
+      # An empty value gives the image default. No variable is required. The SES bucket settings
+      # are read only when EMAIL_PROVIDER=ses and inbound is on. Compose does not pass the other
+      # inbound settings, so the image defaults apply (see docs/compose.md).
+      EMAIL_INBOUND__ENABLED: ${EMAIL_INBOUND_ENABLED:-}
+      EMAIL_INBOUND__MAX_MESSAGE_BYTES: ${EMAIL_INBOUND_MAX_MESSAGE_BYTES:-}
+      EMAIL_RETENTION__INBOUND_MESSAGES__PERIOD: ${EMAIL_INBOUND_MESSAGES_RETENTION:-}
+      EMAIL_SES__INBOUND__S3_BUCKET: ${EMAIL_SES_INBOUND_S3_BUCKET:-}
+      EMAIL_SES__INBOUND__S3_PREFIX: ${EMAIL_SES_INBOUND_S3_PREFIX:-}
+      EMAIL_SES__INBOUND__S3_REGION: ${EMAIL_SES_INBOUND_S3_REGION:-}
       # The CIDR list of the reverse proxies in front of the email service.
       EMAIL_HTTP__TRUSTED_PROXIES: ${EMAIL_TRUSTED_PROXIES:-}
       EMAIL_SECRETS__MASTER_KEY_FILE: /run/secrets/email_secrets_master_key
