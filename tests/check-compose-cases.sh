@@ -72,11 +72,12 @@ email_config() {
     docker compose --env-file "$1" config 2>&1)
 }
 
+# Plan 017 D8: the cases also have no EMAIL_INBOUND_* variable.
 # Plan 016 D3: the configuration selects the provider. An env file with no SMTP variable does not stop
 # docker compose config when EMAIL_PROVIDER=ses. An env file with no SES variable does not stop it when
 # EMAIL_PROVIDER=smtp.
 tmp="$(mktemp -d)"
-grep -vE '^(EMAIL_PROVIDER|EMAIL_SMTP_[A-Z_]*)=' "$repo_root/tests/smoke.env" > "$tmp/ses.env"
+grep -vE '^(EMAIL_PROVIDER|EMAIL_SMTP_[A-Z_]*|EMAIL_INBOUND_[A-Z_]*)=' "$repo_root/tests/smoke.env" > "$tmp/ses.env"
 printf 'EMAIL_PROVIDER=ses\nEMAIL_SES_REGION=eu-west-1\nEMAIL_SES_SNS_TOPIC_ARNS=arn:aws:sns:eu-west-1:111122223333:t\n' >> "$tmp/ses.env"
 if out="$(email_config "$tmp/ses.env")" && printf '%s\n' "$out" | grep -qF 'EMAIL_PROVIDER: ses'; then
   echo "ok: 016-D3 provider ses: docker compose config works with no SMTP variable"
@@ -85,7 +86,7 @@ else
   echo "$out"
   failed=1
 fi
-grep -vE '^(EMAIL_PROVIDER|EMAIL_SES_[A-Z_]*)=' "$repo_root/tests/smoke.env" > "$tmp/smtp.env"
+grep -vE '^(EMAIL_PROVIDER|EMAIL_SES_[A-Z_]*|EMAIL_INBOUND_[A-Z_]*)=' "$repo_root/tests/smoke.env" > "$tmp/smtp.env"
 if out="$(email_config "$tmp/smtp.env")" && printf '%s\n' "$out" | grep -qF 'EMAIL_PROVIDER: smtp'; then
   echo "ok: 016-D3 provider smtp: docker compose config works with no SES variable"
 else
@@ -123,6 +124,54 @@ else
 fi
 rm -rf "$tmp"
 tmp=""
+
+# Plan 017 U1: the 6 inbound names of .env map to the config names of the email service. Compose does
+# not pass the other inbound settings and the S3 endpoint.
+tmp="$(mktemp -d)"
+cp "$repo_root/tests/smoke.env" "$tmp/env"
+{
+  printf 'EMAIL_PROVIDER=ses
+EMAIL_SES_REGION=eu-west-1
+EMAIL_SES_SNS_TOPIC_ARNS=arn:aws:sns:eu-west-1:111122223333:t
+'
+  printf 'EMAIL_INBOUND_ENABLED=true
+EMAIL_INBOUND_MAX_MESSAGE_BYTES=5242880
+EMAIL_INBOUND_MESSAGES_RETENTION=96h
+'
+  printf 'EMAIL_SES_INBOUND_S3_BUCKET=bucket1
+EMAIL_SES_INBOUND_S3_PREFIX=in/
+EMAIL_SES_INBOUND_S3_REGION=eu-west-2
+'
+} >> "$tmp/env"
+u017_output="$(email_config "$tmp/env")"
+u017_ok=1
+for pair in 'EMAIL_INBOUND__ENABLED: "true"' 'EMAIL_INBOUND__MAX_MESSAGE_BYTES: "5242880"'   'EMAIL_RETENTION__INBOUND_MESSAGES__PERIOD: 96h' 'EMAIL_SES__INBOUND__S3_BUCKET: bucket1'   'EMAIL_SES__INBOUND__S3_PREFIX: in/' 'EMAIL_SES__INBOUND__S3_REGION: eu-west-2'   'EMAIL_DATABASE__MAX_CONNS: "15"'; do
+  printf '%s
+' "$u017_output" | grep -qF "$pair" || { echo "FAIL: 017-U1: missing $pair"; u017_ok=0; }
+done
+if printf '%s
+' "$u017_output" | grep -qE 'EMAIL_INBOUND__(CONCURRENCY|POLL_INTERVAL|MAX_ATTEMPTS|MAX_AGE|PROCESS_TIMEOUT|ATTACHMENT_CONCURRENCY)|EMAIL_SES__INBOUND__S3_(TIMEOUT|ENDPOINT)'; then
+  echo "FAIL: 017-U1: Compose passes an inbound setting that the plan leaves to the image default"
+  u017_ok=0
+fi
+if [ "$u017_ok" -eq 1 ]; then
+  echo "ok: 017-U1: inbound variables map to config names"
+else
+  failed=1
+fi
+rm -rf "$tmp"
+tmp=""
+
+# Plan 017 U2: each EMAIL_INBOUND_* and EMAIL_SES_INBOUND_* name of .env.example is in compose.yaml.
+u017_ok=1
+while read -r name; do
+  grep -qF "\${$name:-}" "$repo_root/compose.yaml" || { echo "FAIL: 017-U2: $name is not in compose.yaml"; u017_ok=0; }
+done < <(grep -oE '^#? ?EMAIL_(SES_)?INBOUND_[A-Z0-9_]+' "$repo_root/.env.example" | sed -E 's/^# ?//')
+if [ "$u017_ok" -eq 1 ]; then
+  echo "ok: 017-U2: each inbound name of .env.example is in compose.yaml"
+else
+  failed=1
+fi
 
 # Plan 016 U4: EMAIL_TRUSTED_PROXIES maps to EMAIL_HTTP__TRUSTED_PROXIES.
 tmp="$(mktemp -d)"
