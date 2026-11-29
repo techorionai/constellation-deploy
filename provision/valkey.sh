@@ -89,8 +89,141 @@ check_scripting() {
   done
 }
 
+
+# The event stream access of each service. EVENT_STREAM_CONSUMERS lists the consumers, and
+# EVENT_STREAM_READERS lists the readers. Each item is <svc>:<app>. A comma separates the items.
+# <app> can also be "*" for a consumer. An unset or empty value gives the default.
+# A default item is skipped if its <svc> is not in the service list. For a value that the
+# operator sets, each <svc> must be in the service list. A bad item is always an error.
+default_consumers="events:*"
+default_readers="helpdesk:identity,email:identity"
+
+# $1 = variable name. $2 = value. $3 = default value. $4 = "star" if <app> can be "*". $5 = service list.
+check_stream_var() {
+  csv_value="$2"
+  csv_strict=1
+  if [ -z "$csv_value" ]; then
+    csv_value="$3"
+    csv_strict=0
+  fi
+  csv_rest="$csv_value,"
+  while [ -n "$csv_rest" ]; do
+    csv_item="${csv_rest%%,*}"
+    csv_rest="${csv_rest#*,}"
+    case "$csv_item" in
+      *:*) ;;
+      *)
+        echo "ERROR: $1 has a bad item, expected <svc>:<app>: $csv_item" >&2
+        return 1
+        ;;
+    esac
+    csv_svc="${csv_item%%:*}"
+    csv_app="${csv_item#*:}"
+    if ! check_name "$csv_svc"; then
+      echo "ERROR: $1 has a bad service name: $csv_svc" >&2
+      return 1
+    fi
+    if [ "$csv_app" = "*" ]; then
+      if [ "$4" != "star" ]; then
+        echo "ERROR: $1 does not allow * as an app name: $csv_item" >&2
+        return 1
+      fi
+    elif ! check_name "$csv_app"; then
+      echo "ERROR: $1 has a bad app name: $csv_app" >&2
+      return 1
+    fi
+    if [ "$csv_strict" = 1 ]; then
+      case ",$5," in
+        *",$csv_svc,"*) ;;
+        *)
+          echo "ERROR: $1 names $csv_svc, which is not in the service list" >&2
+          return 1
+          ;;
+      esac
+    fi
+  done
+}
+
+check_streams() {
+  [ -n "$1" ] || return 0
+  check_stream_var EVENT_STREAM_CONSUMERS "${EVENT_STREAM_CONSUMERS:-}" "$default_consumers" star "$1" &&
+    check_stream_var EVENT_STREAM_READERS "${EVENT_STREAM_READERS:-}" "$default_readers" nostar "$1"
+}
+
+# Print the apps of one service in a list of <svc>:<app> items, sorted, with no duplicates.
+# $1 = service. $2 = list. The list is already checked.
+stream_apps() {
+  sa_rest="$2,"
+  sa_out=""
+  while [ -n "$sa_rest" ]; do
+    sa_item="${sa_rest%%,*}"
+    sa_rest="${sa_rest#*,}"
+    if [ "${sa_item%%:*}" = "$1" ]; then
+      sa_out="$sa_out${sa_item#*:}
+"
+    fi
+  done
+  printf '%s' "$sa_out" | LC_ALL=C sort -u
+}
+
+# Print the ACL selectors of the event streams of one service. The text is the same as
+# streams/valkey.ACLSelectors of platform-go v0.17.0: the order is producer, consumer, reader.
+# A selector has all key patterns of its kind, sorted, with no duplicates. The pattern
+# "~events.stream:*" replaces the other consumer patterns. A reader app that a consumer pattern
+# covers is not in the reader selector. A selector with no pattern is not in the text.
+# Each selector is in quotes, because valkey-cli splits the rule at spaces.
+stream_selectors() {
+  ss_consumers="${EVENT_STREAM_CONSUMERS:-}"
+  [ -n "$ss_consumers" ] || ss_consumers="$default_consumers"
+  ss_readers="${EVENT_STREAM_READERS:-}"
+  [ -n "$ss_readers" ] || ss_readers="$default_readers"
+  ss_cmds_consume="+xreadgroup +xack +xautoclaim +xpending +xinfo|groups +xinfo|stream +xinfo|consumers +xgroup|create +xgroup|createconsumer +xgroup|delconsumer +xrange"
+  ss_cmds_read="+xrange +xinfo|stream"
+  ss_out="\"(~events.stream:$1 +xadd +xtrim)\""
+  ss_capps=$(stream_apps "$1" "$ss_consumers")
+  ss_all=0
+  ss_cpat=""
+  ss_old_ifs="$IFS"
+  IFS='
+'
+  set -f
+  for ss_app in $ss_capps; do
+    [ -n "$ss_app" ] || continue
+    if [ "$ss_app" = "*" ]; then
+      ss_all=1
+    else
+      ss_cpat="$ss_cpat ~events.stream:$ss_app"
+    fi
+  done
+  if [ "$ss_all" = 1 ]; then
+    ss_out="$ss_out \"(~events.stream:* $ss_cmds_consume)\""
+  elif [ -n "$ss_cpat" ]; then
+    ss_out="$ss_out \"($(printf '%s' "$ss_cpat" | sed 's/^ //') $ss_cmds_consume)\""
+  fi
+  if [ "$ss_all" = 0 ]; then
+    ss_rpat=""
+    for ss_app in $(stream_apps "$1" "$ss_readers"); do
+      [ -n "$ss_app" ] || continue
+      case "$ss_capps" in
+        "$ss_app" | "$ss_app
+"* | *"
+$ss_app" | *"
+$ss_app
+"*) continue ;;
+      esac
+      ss_rpat="$ss_rpat %R~events.stream:$ss_app"
+    done
+    if [ -n "$ss_rpat" ]; then
+      ss_out="$ss_out \"($(printf '%s' "$ss_rpat" | sed 's/^ //') $ss_cmds_read)\""
+    fi
+  fi
+  set +f
+  IFS="$ss_old_ifs"
+  printf '%s' "$ss_out"
+}
+
 if [ "${1:-}" = "--check-names" ]; then
-  check_list "${2:-}" && check_reader "${2:-}" && check_scripting "${2:-}"
+  check_list "${2:-}" && check_reader "${2:-}" && check_scripting "${2:-}" && check_streams "${2:-}"
   exit $?
 fi
 
@@ -98,6 +231,7 @@ services="${CONSTELLATION_SERVICES:-}"
 check_list "$services" || exit 1
 check_reader "$services" || exit 1
 check_scripting "$services" || exit 1
+check_streams "$services" || exit 1
 audit_reader="${AUDIT_STREAM_READER:-audit}"
 
 # Examine each password before the script changes anything.
@@ -132,11 +266,14 @@ expect_ok() {
 # ACL of the platform: own key prefix only, no admin or dangerous commands, no scripts,
 # and no command that Valkey does not filter by key pattern (SCAN, RANDOMKEY, DBSIZE, MEMORY).
 #
-# Each user also gets two selectors for the event streams. They are the same as
-# streams/valkey.ACLSelectors of platform-go. The stream prefix "events.stream:" has a ".".
+# Each user also gets the selectors for the event streams. They are the same as
+# streams/valkey.ACLSelectors of platform-go v0.17.0. The stream prefix "events.stream:" has a ".".
 # A service name cannot have a ".", so no root pattern "~<svc>:*" matches a stream key.
-# The first selector lets the service write and trim only its own stream. The second selector
-# lets the service read, ack, and claim on every stream. The ACL cannot isolate consumer groups.
+# The producer selector lets the service write and trim only its own stream. A consumer selector
+# gives consumer group commands on the streams of the apps in EVENT_STREAM_CONSUMERS. A reader
+# selector gives XRANGE and XINFO STREAM, with read-only keys, on the streams of the apps in
+# EVENT_STREAM_READERS. The ACL cannot isolate consumer groups, because the group name is an
+# argument. Thus only a service that must consume a stream gets consumer group commands on it.
 #
 # Each user also gets one selector to write audit entries. It is the same as
 # AuditProducerSelectors(app) of platform-go v0.9.0. The user that AUDIT_STREAM_READER names
@@ -156,11 +293,12 @@ provision() {
   if [ "$svc" = "$audit_reader" ]; then
     audit_sel="$audit_sel \"(~audit.stream:* +xreadgroup +xack +xautoclaim +xpending +xinfo|groups +xinfo|stream +xinfo|consumers +xgroup|create +xgroup|createconsumer +xgroup|delconsumer +xrange)\" \"(~audit.apps +sscan)\""
   fi
+  stream_sel=$(stream_selectors "$svc")
   script_perm=""
   case ",${VALKEY_SCRIPTING_SERVICES:-}," in
     *",$svc,"*) script_perm="+eval +evalsha" ;;
   esac
-  reply=$(cli "ACL SETUSER $svc reset on #$hash ~$svc:* +@all -@admin -@dangerous -@scripting $script_perm -function -scan -randomkey -dbsize -memory \"(~events.stream:$svc +xadd +xtrim)\" \"(~events.stream:* +xreadgroup +xack +xautoclaim +xpending +xinfo|groups +xinfo|stream +xinfo|consumers +xgroup|create +xgroup|createconsumer +xgroup|delconsumer +xrange)\" $audit_sel")
+  reply=$(cli "ACL SETUSER $svc reset on #$hash ~$svc:* +@all -@admin -@dangerous -@scripting $script_perm -function -scan -randomkey -dbsize -memory $stream_sel $audit_sel")
   expect_ok "$reply"
   echo "valkey: provisioned $svc"
 }
