@@ -1995,15 +1995,16 @@ test_email_ports() {
   fi
 }
 
-# E14: with EMAIL_PROVIDER=smtp, the notification endpoint gives 404 provider_not_configured for the
-# provider ses and for the provider smtp. The request has no token.
+# E14: with EMAIL_PROVIDER=smtp, the notification endpoint gives 403 notification_refused for the
+# provider ses and for the provider smtp. The request has no token. The problem does not say which
+# check failed, so it gives the same answer as a request with a bad signature.
 test_email_notification_endpoint() {
   local provider out
   for provider in ses smtp; do
     out="$(net_http email 8080 POST "/v1/provider-notifications/$provider" "" text/plain '{}')"
     [ "$(printf '%s
-' "$out" | http_status_of)" = "404" ] || { echo "the provider $provider gave: $out"; return 1; }
-    printf '%s' "$out" | grep -qF 'provider_not_configured' || { echo "no provider_not_configured for $provider in: $out"; return 1; }
+' "$out" | http_status_of)" = "403" ] || { echo "the provider $provider gave: $out"; return 1; }
+    printf '%s' "$out" | grep -qF 'notification_refused' || { echo "no notification_refused for $provider in: $out"; return 1; }
   done
 }
 

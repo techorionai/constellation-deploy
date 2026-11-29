@@ -344,7 +344,7 @@ From `ses` to `smtp`:
 2. Run `docker compose up -d email`.
 3. Remove the proxy route and the SNS subscription.
 
-After a switch to `smtp`, the notification endpoint gives 404 `provider_not_configured` to SNS. SNS retries and then drops the late notifications for the messages that SES sent. Thus these messages get no `delivered`, `bounced`, or `complained` state, and a bad address gets no automatic suppression. If this is important, wait for the SNS retry period before you remove the subscription.
+After a switch to `smtp`, the notification endpoint gives 403 `notification_refused` to SNS. SNS retries and then drops the late notifications for the messages that SES sent. Thus these messages get no `delivered`, `bounced`, or `complained` state, and a bad address gets no automatic suppression. If this is important, wait for the SNS retry period before you remove the subscription.
 
 ### SES provider
 
@@ -390,7 +390,7 @@ Trusted proxies. Set `EMAIL_TRUSTED_PROXIES` to the CIDR of the proxy. For a pro
 6. Make an HTTPS subscription to `https://<public host>/v1/provider-notifications/ses`. The email service sends the subscription confirmation. Make sure that the subscription status is not `PendingConfirmation`. Set an SNS delivery retry policy for the subscription.
 7. Select one notification form. Use a configuration set with an SNS event destination for `Delivery`, `Bounce`, and `Complaint`, or the identity notifications to the topic. Do not use the 2 forms.
 
-The smoke test uses SMTP with Mailpit. It does not use AWS. It checks that the notification endpoint gives 404 `provider_not_configured` when the provider is `smtp`.
+The smoke test uses SMTP with Mailpit. It does not use AWS. It checks that the notification endpoint gives 403 `notification_refused` when the provider is `smtp`.
 
 ### Master key and SMTP password
 
