@@ -2539,18 +2539,32 @@ pager_alert_id() {
 # 021-S4: Grafana sends an alert to the pager. The test posts a firing alert to the Alertmanager of
 # Grafana. The root policy sends it to the contact point pager. The group wait is 30 seconds.
 test_pager_grafana_alert() {
-  local token summary start end id now later reply
+  local token summary start start_plain start_gen end id now later reply posted failures_text form path body
   summary="Smoke alert $(openssl rand -hex 6)"
   token="$(client_token smoke_pager_responder pager "pager:alert:read pager:alert:manage")" || { echo "$token"; return 1; }
   now="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
   later="$(date -u -d '+10 minutes' +%Y-%m-%dT%H:%M:%S.000Z)"
   start="[{\"labels\":{\"alertname\":\"SmokePager021\",\"severity\":\"warning\"},\"annotations\":{\"summary\":\"$summary\"},\"startsAt\":\"$now\",\"endsAt\":\"$later\"}]"
-  reply="$(gcurl -sS -w ' HTTP %{http_code}' -u "admin:$(envval GRAFANA_ADMIN_PASSWORD)" -X POST -H 'Content-Type: application/json' -d "$start" \
-    http://localhost:3000/api/alertmanager/grafana/api/v2/alerts 2>&1)"
-  case "$reply" in
-    *"HTTP 2"*) ;;
-    *) echo "the alert post to Grafana failed: $reply"; return 1 ;;
-  esac
+  start_plain="[{\"labels\":{\"alertname\":\"SmokePager021\",\"severity\":\"warning\"},\"annotations\":{\"summary\":\"$summary\"}}]"
+  start_gen="[{\"labels\":{\"alertname\":\"SmokePager021\",\"severity\":\"warning\"},\"annotations\":{\"summary\":\"$summary\"},\"startsAt\":\"$now\",\"endsAt\":\"$later\",\"generatorURL\":\"http://localhost:3000/\"}]"
+  # Try the post forms of the Alertmanager API of Grafana. Use the first that gives 2xx.
+  posted=0
+  failures_text=""
+  for form in "v2 $start" "v2 $start_plain" "v1 $start_gen"; do
+    path="${form%% *}"
+    body="${form#* }"
+    reply="$(gcurl -sS -w ' HTTP %{http_code}' -u "admin:$(envval GRAFANA_ADMIN_PASSWORD)" -X POST -H 'Content-Type: application/json' -d "$body"       "http://localhost:3000/api/alertmanager/grafana/api/$path/alerts" 2>&1)"
+    case "$reply" in
+      *"HTTP 2"*) posted=1; break ;;
+      *) failures_text="$failures_text
+$path: $reply" ;;
+    esac
+  done
+  if [ "$posted" -ne 1 ]; then
+    echo "the alert post to Grafana failed:$failures_text"
+    dc logs --tail 20 grafana
+    return 1
+  fi
   end=$((SECONDS + 150))
   while :; do
     id="$(pager_alert_id "$token" "$summary")"
