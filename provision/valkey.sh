@@ -89,7 +89,6 @@ check_scripting() {
   done
 }
 
-
 # The event stream access of each service. EVENT_STREAM_CONSUMERS lists the consumers, and
 # EVENT_STREAM_READERS lists the readers. Each item is <svc>:<app>. A comma separates the items.
 # <app> can also be "*" for a consumer. An unset or empty value gives the default.

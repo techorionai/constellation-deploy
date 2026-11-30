@@ -979,8 +979,9 @@ test_stream_after_reprovision() {
     fi
   done
   count="$(selector_count audit)"
-  if [ "$count" != "4" ]; then
-    echo "the user audit has $count selectors, not  4"
+  readers="$(reader_stream_count audit)"
+  if [ "$count" != "4" ] || [ "$readers" != "0" ]; then
+    echo "the user audit has $count selectors and $readers reader selectors, not 4 and 0"
     return 1
   fi
 }
@@ -2267,7 +2268,6 @@ test_webhook_metadata_refused() {
   [ "$(webhook_endpoint_count "$token")" = "1" ] || { echo "the refused create made an endpoint"; return 1; }
 }
 
-
 # Checks of plan 019 (test IDs 019-S2 to 019-S6): the revocation of a personal API token and the
 # Valkey ACL of the event streams. The smoke install has no user login, so the checks write the
 # user and the token in the identity database. The token value never goes to a log or to an
@@ -2424,6 +2424,13 @@ test_api_token_group_isolation() {
   pw="$(envval EMAIL_VALKEY_PASSWORD)"
   vk_admin XGROUP DESTROY "$stream" helpdesk >/dev/null 2>&1
   id="$(vk_admin XADD "$stream" '*' smoke group-isolation | tr -d '\r')"
+  case "$id" in
+    [0-9]*-[0-9]*) ;;
+    *)
+      echo "XADD on $stream gave no entry ID: $id"
+      return 1
+      ;;
+  esac
   expect_exact OK vk_admin XGROUP CREATE "$stream" helpdesk 0 || return 1
   expect_output NOPERM vk email "$pw" XREADGROUP GROUP helpdesk evil COUNT 10 STREAMS "$stream" '>' || result=1
   expect_output NOPERM vk email "$pw" XACK "$stream" helpdesk "$id" || result=1
@@ -2576,7 +2583,6 @@ run_check "018-I5: endpoint create entry in the audit database" test_webhook_aud
 run_check "018-I6: a read scope cannot create an endpoint, denied entry" test_webhook_denied
 run_check "018-I7: a metadata address is refused" test_webhook_metadata_refused
 run_check "018-I4: no signing secret and no master key in the logs" test_webhook_no_secret_in_logs
-
 
 run_check "019-S2: the event catalog has identity.api_token.revoked" test_api_token_event_type
 run_check "019-S5: Valkey ACL of the revocation listener" test_api_token_listener_acl
