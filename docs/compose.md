@@ -583,7 +583,7 @@ Grafana sends its alerts to `http://pager:8080/v1/intake/grafana` with a static 
 
 1. Make the file as the install steps say. The token has the form `pgi_` and 43 characters of `A-Z`, `a-z`, `0-9`, `-`, and `_`.
 2. Set the owner and the mode of the file. 2 users read it: the pager user (UID 65532) and the Grafana user (UID 472, GID 0). On Linux, run `sudo chown 65532:0 secrets/pager-grafana-token` and `chmod 0440 secrets/pager-grafana-token`. On Docker Desktop, run `chmod 0444` on the file and `chmod 0700` on the folder `secrets/`. The mode `0400` with the owner `65532:65532` that the key files use stops Grafana from reading the file.
-3. The one-shot container `pager-import-grafana-source` runs `pager alert-sources import` with the file. It makes the alert source `grafana` in the pager database, or it changes its token. The command is idempotent. It runs the migrations first, so it has the database settings of the pager only. The pager and Grafana start after it exits with 0.
+3. The one-shot container `pager-import-grafana-source` runs `pager alert-sources import` with the file. It makes the alert source `grafana` in the pager database, or it changes its token. The command is idempotent. The command loads the full config of the pager before it connects to the database. Thus the job has the same environment as the pager (the YAML anchor `pager-environment`) and the secret `pager_client_key`. The job does not call identity, events, or Valkey. The pager and Grafana start after it exits with 0.
 4. The entrypoint of Grafana reads the file into the variable `PAGER_GRAFANA_TOKEN`. It deletes one LF or CRLF at the end. It checks the form of the token. A missing file, an empty file, or a token of the wrong form stops the start. The message names the file and does not show the value.
 
 If Grafana does not start, read `docker compose logs pager-import-grafana-source` and `docker compose logs grafana`. A failed import (a wrong token file, a database error) stops Grafana. Grafana depends on the import so that its first alert does not get 401.
@@ -875,8 +875,24 @@ The release `v0.14.0` adds the pager service (`0.1.0`), the one-shot container `
 
 ### Roll back to v0.13.1
 
-1. Check out the release `v0.13.1`.
-2. Run `docker compose up -d --remove-orphans`. Grafana starts with no contact point `pager` and the old policy file state. The database and the Valkey user of the pager stay. Remove `pager` from `CONSTELLATION_SERVICES` and run `docker compose run --rm provision-valkey` to remove the Valkey user. The database `pager` stays until you delete it.
+1. Before you check out the release, remove the provisioned contact point and policy. Grafana keeps them in the volume `grafana-data` after the file is gone. Alerts then go to `http://pager:8080`, which does not resolve, and nobody gets the alert. Make the file `config/grafana/provisioning/alerting/pager-remove.yaml` with this content:
+
+   ```yaml
+   apiVersion: 1
+   deleteContactPoints:
+     - orgId: 1
+       uid: pager-webhook
+   resetPolicies:
+     - 1
+   ```
+
+   Run `docker compose up -d --force-recreate grafana`. Grafana deletes the contact point `pager` and resets the policy to the default. Set a new contact point and policy in the Grafana UI for your own alerts.
+2. Check out the release `v0.13.1`. Delete the file `pager-remove.yaml`.
+3. Remove the entry `pager` from `secrets/identity-clients.yaml`. Delete the files `secrets/pager-client-key.pem` and `secrets/pager-grafana-token`. Restart identity with `docker compose restart identity`. Identity reads the clients file only at the start. Until the restart, the pager client can still get tokens.
+4. As the admin user of Valkey, run `ACL DELUSER pager` and `SREM audit.apps pager`. Then run `ACL SAVE`. `provision-valkey` does not remove an ACL user. The Valkey user can otherwise still read and write the event streams.
+5. Remove `pager` from `CONSTELLATION_SERVICES` in `.env`. Remove the pager variables from `.env`.
+6. Run `docker compose up -d --remove-orphans`.
+7. Optional: to remove the data, drop the database `pager` and the role `pager` in PostgreSQL. Do a backup first. To keep the data and block access, run `ALTER ROLE pager NOLOGIN`.
 
 ## Upgrade from v0.13.0 to v0.13.1
 

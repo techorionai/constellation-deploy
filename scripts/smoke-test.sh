@@ -242,7 +242,15 @@ http_ready() {
 # A service of a later idea depends on both provisioning services, and then "--wait" works.
 test_up() {
   local end=$((SECONDS + 300))
-  dc up -d || { dc ps -a; return 1; }
+  local up_output
+  if ! up_output="$(dc up -d 2>&1)"; then
+    # Show the end of the output, the states, and the logs of the one-shot and pager containers.
+    # The check runner shows only the first lines of the output of a failed check.
+    printf '%s\n' "$up_output" | tail -n 30
+    dc ps -a
+    dc logs --tail 40 pager-import-grafana-source pager provision-postgres provision-valkey
+    return 1
+  fi
   until check_states >/dev/null 2>&1; do
     if [ "$SECONDS" -ge "$end" ]; then
       check_states
@@ -2637,6 +2645,12 @@ test_pager_wrong_token() {
 # 021-S9: a container on the network "services" other than the pager cannot reach Grafana. Grafana
 # is not on this network.
 test_pager_grafana_isolation() {
+  # Positive control: nc reaches the pager (same network), so a missing nc or a stopped
+  # container does not pass the check.
+  if ! dc exec -T postgres sh -c 'nc -z -w 3 pager 8080' >/dev/null 2>&1; then
+    echo "the positive control failed: nc does not reach pager:8080 from the postgres container"
+    return 1
+  fi
   if dc exec -T postgres sh -c 'nc -z -w 3 grafana 3000' >/dev/null 2>&1; then
     echo "a container on the network services reaches grafana:3000"
     return 1

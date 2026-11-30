@@ -595,7 +595,7 @@ services:
         condition: service_healthy
       events:
         condition: service_healthy
-    environment:
+    environment: &pager-environment
       PAGER_DATABASE__URL: postgres://pager:${PAGER_DB_PASSWORD_URLENCODED:?Set PAGER_DB_PASSWORD_URLENCODED}@postgres:5432/pager?sslmode=disable
       PAGER_DATABASE__NAME: pager
       PAGER_DATABASE__MAX_CONNS: "10"  # <base> + <workers>
@@ -639,7 +639,8 @@ services:
 
   # One-shot job. It imports the intake token of Grafana into the pager database before the
   # pager and Grafana start. The command is idempotent. It runs the migrations first, so it has
-  # the same database settings as the pager. It needs no other setting (see docs/compose.md).
+  # the same settings as the pager, because the command loads the full config of the pager. It
+  # uses the environment of the pager and its client key secret (see docs/compose.md).
   pager-import-grafana-source:
     <<: *hardened
     image: ghcr.io/techorionai/constellation-pager:0.1.0
@@ -657,10 +658,9 @@ services:
     depends_on:
       provision-postgres:
         condition: service_completed_successfully
-    environment:
-      PAGER_DATABASE__URL: postgres://pager:${PAGER_DB_PASSWORD_URLENCODED:?Set PAGER_DB_PASSWORD_URLENCODED}@postgres:5432/pager?sslmode=disable
-      PAGER_DATABASE__NAME: pager
+    environment: *pager-environment
     secrets:
+      - pager_client_key
       - pager_grafana_token
     networks:
       - services

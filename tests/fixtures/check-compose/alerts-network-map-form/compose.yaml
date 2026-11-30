@@ -1,0 +1,23 @@
+services:
+  grafana:
+    image: grafana/grafana:13.3.1
+    networks:
+      - observability
+      - alerts
+  pager:
+    image: ghcr.io/techorionai/constellation-pager:0.1.0
+    environment:
+      PAGER_RETENTION__AUDIT_STREAM__PERIOD: 24h
+    networks:
+      - services
+      - alerts
+  valkey:
+    image: valkey/valkey:8.1.4
+    networks:
+      services:
+      alerts:
+networks:
+  services:
+  observability:
+  alerts:
+    internal: true

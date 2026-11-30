@@ -315,14 +315,22 @@ fi
 # 12. The network "alerts" has exactly Grafana and the pager. Grafana is not on the network "services".
 # Grafana must reach the pager, but not PostgreSQL or Valkey. The check runs only if a service
 # lists the network "alerts".
-if [ -f "$compose_file" ] && grep -qE '^      - alerts[[:space:]]*$' "$compose_file"; then
+# The check reads the list form, the map form, and the flow form of "networks:".
+if [ -f "$compose_file" ] && grep -qE '^      (- )?alerts:?[[:space:]]*(\{.*\})?[[:space:]]*(#.*)?$|^    networks:[[:space:]]*\[.*alerts' "$compose_file"; then
   memberships="$(tr -d '\r' < "$compose_file" | awk '
     /^[a-z]/ { top = $0; sub(/:.*/, "", top); next }
     top != "services" { next }
     /^  [a-z][a-z0-9_-]*:/ { svc = $0; sub(/^  /, "", svc); sub(/:.*/, "", svc); innet = 0; next }
+    /^    networks:[[:space:]]*\[/ {
+      line = $0; sub(/^    networks:[[:space:]]*\[/, "", line); sub(/\].*/, "", line)
+      n = split(line, parts, /[[:space:],]+/)
+      for (i = 1; i <= n; i++) if (parts[i] != "") print svc " " parts[i]
+      next
+    }
     /^    networks:/ { innet = 1; next }
     /^    [a-z]/ { innet = 0; next }
-    innet && /^      - / { net = $0; sub(/^      - /, "", net); sub(/[[:space:]]*#.*/, "", net); print svc " " net }
+    innet && /^      - / { net = $0; sub(/^      - /, "", net); sub(/[[:space:]]*#.*/, "", net); print svc " " net; next }
+    innet && /^      [a-z][a-z0-9_-]*:/ { net = $0; sub(/^      /, "", net); sub(/:.*/, "", net); print svc " " net }
   ')"
   alerts_members="$(printf '%s\n' "$memberships" | awk '$2 == "alerts" { print $1 }' | sort | tr '\n' ' ')"
   if [ "$alerts_members" != "grafana pager " ]; then
