@@ -94,8 +94,8 @@ check_scripting() {
 # <app> can also be "*" for a consumer. An unset or empty value gives the default.
 # A default item is skipped if its <svc> is not in the service list. For a value that the
 # operator sets, each <svc> must be in the service list. A bad item is always an error.
-default_consumers="events:*"
-default_readers="helpdesk:identity,email:identity"
+default_consumers="events:*,pager:events"
+default_readers="helpdesk:identity,email:identity,pager:identity"
 
 # $1 = variable name. $2 = value. $3 = default value. $4 = "star" if <app> can be "*". $5 = service list.
 check_stream_var() {

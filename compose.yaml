@@ -19,7 +19,7 @@ services:
     restart: unless-stopped
     # The entrypoint rejects a weak admin password. Then it calls the image entrypoint.
     entrypoint: ["sh", "/provision/postgres-entrypoint.sh"]
-    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-300}"]
+    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-350}"]
     # The image entrypoint changes the owner of the data folder and starts PostgreSQL
     # as the postgres user.
     cap_add:
@@ -200,7 +200,13 @@ services:
       - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./provision:/provision:ro
       - grafana-data:/var/lib/grafana
+    # The token file of the pager intake. The entrypoint reads it into PAGER_GRAFANA_TOKEN for the
+    # contact point (see docs/compose.md).
+    secrets:
+      - pager_grafana_token
     depends_on:
+      pager-import-grafana-source:
+        condition: service_completed_successfully
       prometheus:
         condition: service_healthy
       loki:
@@ -212,8 +218,10 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
+    # The network "alerts" has only Grafana and the pager.
     networks:
       - observability
+      - alerts
 
   identity:
     <<: *hardened
@@ -568,6 +576,95 @@ services:
       - services
       - mail
 
+  # The pager service. It has no published port. Grafana sends alerts to it on the network "alerts".
+  pager:
+    <<: *hardened
+    image: ghcr.io/techorionai/constellation-pager:0.1.0
+    restart: unless-stopped
+    read_only: true
+    depends_on:
+      provision-postgres:
+        condition: service_completed_successfully
+      provision-valkey:
+        condition: service_completed_successfully
+      pager-import-grafana-source:
+        condition: service_completed_successfully
+      otel-collector:
+        condition: service_started
+      identity:
+        condition: service_healthy
+      events:
+        condition: service_healthy
+    environment:
+      PAGER_DATABASE__URL: postgres://pager:${PAGER_DB_PASSWORD_URLENCODED:?Set PAGER_DB_PASSWORD_URLENCODED}@postgres:5432/pager?sslmode=disable
+      PAGER_DATABASE__NAME: pager
+      PAGER_DATABASE__MAX_CONNS: "10"  # <base> + <workers>
+      PAGER_VALKEY__ADDRESS: valkey:6379
+      PAGER_VALKEY__USERNAME: pager
+      PAGER_VALKEY__PASSWORD: ${PAGER_VALKEY_PASSWORD:?Set PAGER_VALKEY_PASSWORD in the env file}
+      PAGER_VALKEY__KEY_PREFIX: pager
+      # The service client of the pager. The private key is the Compose secret pager_client_key.
+      # The key ID and the key path are not secrets.
+      PAGER_CLIENT__ID: pager
+      PAGER_CLIENT__KEY_ID: ${PAGER_CLIENT_KEY_ID:?Set PAGER_CLIENT_KEY_ID in the env file}
+      PAGER_CLIENT__PRIVATE_KEY_FILE: /run/secrets/pager_client_key
+      PAGER_CLIENT__ISSUER: ${IDENTITY_ISSUER:?Set IDENTITY_ISSUER in the env file}
+      PAGER_CLIENT__TOKEN_URL: http://identity:8080/oauth/token
+      # The services talk to identity on the internal network with HTTP.
+      PAGER_CLIENT__ALLOW_INSECURE_HTTP: "true"
+      PAGER_IDENTITY__URL: http://identity:8080
+      PAGER_IDENTITY__ALLOW_INSECURE_HTTP: "true"
+      PAGER_EVENTS__URL: http://events:8080
+      PAGER_EVENTS__ALLOW_INSECURE_HTTP: "true"
+      PAGER_AUTH__ISSUER: ${IDENTITY_ISSUER:?Set IDENTITY_ISSUER in the env file}
+      PAGER_AUTH__JWKS_URL: http://identity:8080/.well-known/jwks.json
+      PAGER_AUTH__ALLOW_INSECURE_HTTP: "true"
+      PAGER_AUTH__INTROSPECT__ISSUER: ${IDENTITY_ISSUER:?Set IDENTITY_ISSUER in the env file}
+      PAGER_AUTH__INTROSPECT__URL: http://identity:8080/oauth/introspect
+      PAGER_AUTH__INTROSPECT__ALLOW_INSECURE_HTTP: "true"
+      # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/compose.md.
+      PAGER_RETENTION__AUDIT_STREAM__PERIOD: ${AUDIT_STREAM_RETENTION:-24h}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    secrets:
+      - pager_client_key
+    healthcheck:
+      test: ["CMD", "/pager", "healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 30s
+    networks:
+      - services
+      - alerts
+
+  # One-shot job. It imports the intake token of Grafana into the pager database before the
+  # pager and Grafana start. The command is idempotent. It runs the migrations first, so it has
+  # the same database settings as the pager. It needs no other setting (see docs/compose.md).
+  pager-import-grafana-source:
+    <<: *hardened
+    image: ghcr.io/techorionai/constellation-pager:0.1.0
+    restart: "no"
+    read_only: true
+    command:
+      - alert-sources
+      - import
+      - --name
+      - grafana
+      - --kind
+      - grafana
+      - --token-file
+      - /run/secrets/pager_grafana_token
+    depends_on:
+      provision-postgres:
+        condition: service_completed_successfully
+    environment:
+      PAGER_DATABASE__URL: postgres://pager:${PAGER_DB_PASSWORD_URLENCODED:?Set PAGER_DB_PASSWORD_URLENCODED}@postgres:5432/pager?sslmode=disable
+      PAGER_DATABASE__NAME: pager
+    secrets:
+      - pager_grafana_token
+    networks:
+      - services
+
   # The SMTP test server for a local install and for the smoke test. It starts only with the
   # profile "mailpit". The SMTP port 1025 stays unpublished. The UI and the API have no login,
   # so keep MAILPIT_BIND on 127.0.0.1.
@@ -613,7 +710,8 @@ services:
     networks:
       - webhooks
 
-# Four networks. The network "mail" has only the email service and Mailpit.
+# Five networks. The network "mail" has only the email service and Mailpit.
+# The network "alerts" has only Grafana and the pager.
 # The network "webhooks" is internal. It has only the events service and the webhook receiver.
 # Only the collector is on both "services" and "observability".
 # A business service joins "services". It cannot reach Loki, Tempo, or Prometheus.
@@ -621,11 +719,14 @@ networks:
   services:
   observability:
   mail:
+  alerts:
+    internal: true
   webhooks:
     internal: true
 
-# The master key file of identity, the client keys of the events, audit, helpdesk, and email services, and the master
-# key files of the email and events services. A file keeps its owner and mode (see docs/compose.md).
+# The master key file of identity, the client keys of the events, audit, helpdesk, email, and pager services, the intake
+# token of Grafana for the pager, and the master key files of the email and events services.
+# A file keeps its owner and mode (see docs/compose.md).
 secrets:
   identity_master_key:
     file: ${IDENTITY_MASTER_KEY_FILE:?Set IDENTITY_MASTER_KEY_FILE in the env file}
@@ -641,6 +742,10 @@ secrets:
     file: ${EMAIL_SECRETS_MASTER_KEY_FILE:?Set EMAIL_SECRETS_MASTER_KEY_FILE in the env file}
   events_secrets_master_key:
     file: ${EVENTS_SECRETS_MASTER_KEY_FILE:?Set EVENTS_SECRETS_MASTER_KEY_FILE in the env file}
+  pager_client_key:
+    file: ${PAGER_CLIENT_KEY_FILE:?Set PAGER_CLIENT_KEY_FILE in the env file}
+  pager_grafana_token:
+    file: ${PAGER_GRAFANA_TOKEN_FILE:?Set PAGER_GRAFANA_TOKEN_FILE in the env file}
 
 volumes:
   postgres-data:
