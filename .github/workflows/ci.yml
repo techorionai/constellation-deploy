@@ -11,3 +11,4 @@ jobs:
     with:
       unit-command: bash scripts/check-compose.sh && bash tests/check-compose-cases.sh && bash tests/new-service-client-cases.sh
       integration-command: bash scripts/smoke-test.sh
+      integration-timeout-minutes: 45

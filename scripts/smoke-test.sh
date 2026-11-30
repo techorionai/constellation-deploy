@@ -259,7 +259,7 @@ test_up() {
 check_states() {
   local states service state health code
   states="$(dc ps -a --format '{{.Service}} {{.State}} {{.Health}} {{.ExitCode}}')"
-  for service in postgres valkey prometheus grafana identity events audit helpdesk email mailpit; do
+  for service in postgres valkey prometheus grafana identity events audit helpdesk email pager mailpit; do
     health="$(printf '%s\n' "$states" | awk -v s="$service" '$1 == s { print $3 }')"
     if [ "$health" != "healthy" ]; then
       echo "$service is not healthy: $health"
@@ -273,7 +273,7 @@ check_states() {
       return 1
     fi
   done
-  for service in provision-postgres provision-valkey; do
+  for service in provision-postgres provision-valkey pager-import-grafana-source; do
     state="$(printf '%s\n' "$states" | awk -v s="$service" '$1 == s { print $2 }')"
     code="$(printf '%s\n' "$states" | awk -v s="$service" '$1 == s { print $NF }')"
     if [ "$state" != "exited" ] || [ "$code" != "0" ]; then
@@ -514,6 +514,19 @@ make_keys() {
   # The smoke client smoke_identity_admin revokes API tokens. It has the role identity:admin. Only the host reads its key.
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
     smoke_identity_admin identity:admin >/dev/null || return 1
+  # The pager has one client for its events. The smoke clients smoke_pager_reporter (role reporter) and
+  # smoke_pager_responder (role responder) call it.
+  bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
+    pager events:producer >/dev/null || return 1
+  bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
+    smoke_pager_reporter pager:reporter >/dev/null || return 1
+  bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
+    smoke_pager_responder pager:responder events:reader >/dev/null || return 1
+  # The intake token of Grafana for the pager. Grafana (UID 472) and the pager (UID 65532) read it, so the file
+  # has the mode 0444, as the key files.
+  printf 'pgi_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\r\n')" > "$key_dir/pager-grafana-token" || return 1
+  chmod 0444 "$key_dir/pager-grafana-token"
+  chmod 0444 "$key_dir/pager-client-key.pem"
   # The smoke client smoke_webhooks has the role webhook_admin of the events service only.
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
     smoke_webhooks events:webhook_admin >/dev/null || return 1
@@ -537,9 +550,12 @@ make_keys() {
   EMAIL_CLIENT_KEY_FILE="$host_dir/email-client-key.pem"
   EMAIL_SECRETS_MASTER_KEY_FILE="$host_dir/email-master-key"
   EVENTS_SECRETS_MASTER_KEY_FILE="$host_dir/events-master-key"
+  PAGER_CLIENT_KEY_FILE="$host_dir/pager-client-key.pem"
+  PAGER_GRAFANA_TOKEN_FILE="$host_dir/pager-grafana-token"
   IDENTITY_CLIENTS_PATH="$host_dir/identity-clients.yaml"
   export IDENTITY_MASTER_KEY_FILE EVENTS_CLIENT_KEY_FILE AUDIT_CLIENT_KEY_FILE HELPDESK_CLIENT_KEY_FILE IDENTITY_CLIENTS_PATH
   export EMAIL_CLIENT_KEY_FILE EMAIL_SECRETS_MASTER_KEY_FILE EVENTS_SECRETS_MASTER_KEY_FILE
+  export PAGER_CLIENT_KEY_FILE PAGER_GRAFANA_TOKEN_FILE
 }
 
 # Read a URL from the container postgres. It is in the network "services", like a business service.
@@ -968,7 +984,7 @@ test_stream_after_reprovision() {
     echo "the user smoke_a has $count selectors, not 3"
     return 1
   fi
-  for expect in smoke_b:2:0 identity:2:0 helpdesk:2:1 email:2:1 smoke_a:3:0 events:3:0; do
+  for expect in smoke_b:2:0 identity:2:0 helpdesk:2:1 email:2:1 pager:3:1 smoke_a:3:0 events:3:0; do
     name="${expect%%:*}"
     count="$(selector_count "$name")"
     readers="$(reader_stream_count "$name")"
@@ -2449,7 +2465,208 @@ test_api_token_group_isolation() {
   return "$result"
 }
 
-make_keys || { echo "FAIL: the keys of identity, events, audit, helpdesk, and email"; exit 1; }
+# 021: the pager service and the Grafana contact point.
+# The token of the intake is in $key_dir/pager-grafana-token. The host makes it as docs/compose.md says.
+
+pager_healthy() {
+  [ "$(dc ps --format '{{.Service}} {{.Health}}' | awk '$1 == "pager" { print $2 }')" = "healthy" ]
+}
+
+pager_ready() {
+  svc_get http://pager:9090/readyz >/dev/null
+}
+
+# 021-S1: the pager is healthy and its readiness endpoint gives 200. The import container exited with 0.
+test_pager_healthy() {
+  local state code
+  if ! poll 120 pager_healthy; then
+    echo "pager is not healthy in 120 seconds"
+    dc logs --tail 30 pager pager-import-grafana-source
+    return 1
+  fi
+  poll 120 pager_ready || { echo "pager /readyz is not 200"; dc logs --tail 30 pager; return 1; }
+  state="$(dc ps -a --format '{{.Service}} {{.State}} {{.ExitCode}}' | awk '$1 == "pager-import-grafana-source" { print $2 }')"
+  code="$(dc ps -a --format '{{.Service}} {{.State}} {{.ExitCode}}' | awk '$1 == "pager-import-grafana-source" { print $NF }')"
+  if [ "$state" != "exited" ] || [ "$code" != "0" ]; then
+    echo "pager-import-grafana-source did not exit with code 0: $state $code"
+    dc logs --tail 30 pager-import-grafana-source
+    return 1
+  fi
+}
+
+# 021-S2: the Valkey user pager consumes the events stream, reads the identity stream, and writes its
+# own stream. It cannot write the stream of another service, and it cannot run EVAL.
+test_pager_acl() {
+  acl_allowed pager XREADGROUP GROUP pager_check c1 COUNT 1 STREAMS events.stream:events '>' || return 1
+  acl_allowed pager XRANGE events.stream:identity - + || return 1
+  acl_allowed pager XADD events.stream:pager '*' k v || return 1
+  acl_refused pager XADD events.stream:email '*' k v || return 1
+  acl_refused pager EVAL "return 1" 0 || return 1
+  expect_registered pager 1
+}
+
+# 021-S3: the contact point pager exists in Grafana. It has the URL of the pager intake.
+test_pager_contact_point() {
+  local out
+  out="$(gcurl -fsS -u "admin:$(envval GRAFANA_ADMIN_PASSWORD)" http://localhost:3000/api/v1/provisioning/contact-points 2>&1)" ||
+    { echo "contact point request failed: $out"; return 1; }
+  if ! printf '%s' "$out" | grep -qF 'http://pager:8080/v1/intake/grafana' || ! printf '%s' "$out" | grep -qF '"name":"pager"'; then
+    echo "the contact point pager is not in the list: $out"
+    return 1
+  fi
+  # The token is not in the API output. Grafana shows a redacted value for the credentials.
+  if printf '%s' "$out" | grep -qF -- "$(cat "$key_dir/pager-grafana-token")"; then
+    echo "the contact point list has the intake token"
+    return 1
+  fi
+}
+
+# The ID of the alert with a summary, from the alert list of the pager. Arguments: token, summary.
+pager_alert_id() {
+  net_http pager 8080 GET "/v1/alerts?originKind=grafana&pageSize=200" "$1" application/json |
+    http_body_of | jq -r --arg s "$2" '.items[] | select(.summary == $s) | .id' 2>/dev/null | head -n 1
+}
+
+# 021-S4: Grafana sends an alert to the pager. The test posts a firing alert to the Alertmanager of
+# Grafana. The root policy sends it to the contact point pager. The group wait is 30 seconds.
+test_pager_grafana_alert() {
+  local token summary start end id now
+  summary="Smoke alert $(openssl rand -hex 6)"
+  token="$(client_token smoke_pager_responder pager "pager:alert:read pager:alert:manage")" || { echo "$token"; return 1; }
+  now="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
+  start="[{\"labels\":{\"alertname\":\"SmokePager021\",\"severity\":\"warning\"},\"annotations\":{\"summary\":\"$summary\"},\"startsAt\":\"$now\"}]"
+  gcurl -fsS -u "admin:$(envval GRAFANA_ADMIN_PASSWORD)" -X POST -H 'Content-Type: application/json' -d "$start" \
+    http://localhost:3000/api/alertmanager/grafana/api/v2/alerts >/dev/null || { echo "the alert post to Grafana failed"; return 1; }
+  end=$((SECONDS + 150))
+  while :; do
+    id="$(pager_alert_id "$token" "$summary")"
+    [ -n "$id" ] && break
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "no alert with the summary in the pager in 150 seconds"
+      dc logs --tail 30 pager grafana
+      return 1
+    fi
+    sleep 5
+  done
+  printf '%s' "$id" > "$key_dir/pager-alert-id"
+}
+
+# 021-S5: a service client triggers a dedupKey 2 times, then resolves it.
+test_pager_service_intake() {
+  local token key body out status
+  token="$(client_token smoke_pager_reporter pager "pager:alert:create")" || { echo "$token"; return 1; }
+  key="smoke-$(openssl rand -hex 6)"
+  body="{\"action\":\"trigger\",\"dedupKey\":\"$key\",\"severity\":\"info\",\"summary\":\"Smoke trigger\"}"
+  out="$(net_http pager 8080 POST /v1/alerts "$token" application/json "$body")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  if [ "$status" != "201" ] || ! printf '%s' "$out" | grep -qF '"created"'; then
+    echo "the first trigger gave: $out"
+    return 1
+  fi
+  out="$(net_http pager 8080 POST /v1/alerts "$token" application/json "$body")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  if [ "$status" != "200" ] || ! printf '%s' "$out" | grep -qF '"grouped"'; then
+    echo "the second trigger gave: $out"
+    return 1
+  fi
+  out="$(net_http pager 8080 POST /v1/alerts "$token" application/json "{\"action\":\"resolve\",\"dedupKey\":\"$key\"}")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  if [ "$status" != "200" ] || ! printf '%s' "$out" | grep -qF '"resolved"'; then
+    echo "the resolve gave: $out"
+    return 1
+  fi
+}
+
+# 021-S6: a responder acknowledges and resolves the alert of 021-S4. The audit database has 2 entries.
+test_pager_responder() {
+  local token id out status
+  id="$(cat "$key_dir/pager-alert-id" 2>/dev/null)"
+  [ -n "$id" ] || { echo "no alert ID from 021-S4"; return 1; }
+  token="$(client_token smoke_pager_responder pager "pager:alert:read pager:alert:manage")" || { echo "$token"; return 1; }
+  out="$(net_http pager 8080 POST "/v1/alerts/$id/acknowledge" "$token" application/json "")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  if [ "$status" != "200" ] || ! printf '%s' "$out" | grep -qF '"acknowledged"'; then
+    echo "acknowledge gave: $out"
+    return 1
+  fi
+  out="$(net_http pager 8080 POST "/v1/alerts/$id/resolve" "$token" application/json "")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  if [ "$status" != "200" ] || ! printf '%s' "$out" | grep -qF '"resolved"'; then
+    echo "resolve gave: $out"
+    return 1
+  fi
+  wait_audit_rows 90 "service = 'pager' AND action = 'pager:alert:acknowledge' AND result = 'success' AND actor = 'smoke_pager_responder' AND target_id = '$id'" ||
+    { dc logs --tail 20 pager; return 1; }
+  wait_audit_rows 90 "service = 'pager' AND action = 'pager:alert:resolve' AND result = 'success' AND actor = 'smoke_pager_responder' AND target_id = '$id'" ||
+    { dc logs --tail 20 pager; return 1; }
+}
+
+# 021-S7: the event catalog has the 3 event types of the pager.
+test_pager_event_types() {
+  local token out type
+  token="$(client_token smoke_pager_responder events "events:catalog:read")" || { echo "$token"; return 1; }
+  out="$(net_http events 8080 GET "/v1/event-types?app=pager&pageSize=10" "$token" application/json)"
+  for type in pager.alert.triggered pager.alert.acknowledged pager.alert.resolved; do
+    if ! printf '%s' "$out" | grep -qF "\"$type\""; then
+      echo "the event catalog has no type $type: $out"
+      return 1
+    fi
+  done
+}
+
+# 021-S8: the intake refuses a wrong token with 401. The request comes from the Grafana container.
+# The right token gives 204 for an empty list of alerts.
+test_pager_wrong_token() {
+  local code
+  code="$(gcurl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    -H "Authorization: Bearer pgi_$(printf 'B%.0s' $(seq 1 43))" -d '{"version":"1","alerts":[]}' \
+    http://pager:8080/v1/intake/grafana)"
+  if [ "$code" != "401" ]; then
+    echo "the intake gave $code for a wrong token"
+    return 1
+  fi
+  code="$(gcurl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    -H "Authorization: Bearer $(cat "$key_dir/pager-grafana-token")" -d '{"version":"1","alerts":[]}' \
+    http://pager:8080/v1/intake/grafana)"
+  if [ "$code" != "204" ]; then
+    echo "the intake gave $code for the right token"
+    return 1
+  fi
+}
+
+# 021-S9: a container on the network "services" other than the pager cannot reach Grafana. Grafana
+# is not on this network.
+test_pager_grafana_isolation() {
+  if dc exec -T postgres sh -c 'nc -z -w 3 grafana 3000' >/dev/null 2>&1; then
+    echo "a container on the network services reaches grafana:3000"
+    return 1
+  fi
+}
+
+# 021-S10: the logs of the pager, Grafana, and the import container have no intake token, no client key, and no password.
+test_pager_no_secret_in_logs() {
+  local logs token key_body name
+  check_password_encoding PAGER || return 1
+  logs="$(dc logs pager grafana pager-import-grafana-source 2>&1)" || return 1
+  token="$(cat "$key_dir/pager-grafana-token")"
+  key_body="$(sed -n 2p "$key_dir/pager-client-key.pem")"
+  if printf '%s' "$logs" | grep -qF -- "$token"; then
+    echo "a log has the intake token"
+    return 1
+  fi
+  if printf '%s' "$logs" | grep -qF -e 'PRIVATE KEY' -e "$key_body"; then
+    echo "a log has a private key"
+    return 1
+  fi
+  for name in PAGER_DB_PASSWORD PAGER_DB_PASSWORD_URLENCODED PAGER_VALKEY_PASSWORD; do
+    if printf '%s' "$logs" | grep -qF -- "$(envval "$name")"; then
+      echo "a log has the value of $name"
+      return 1
+    fi
+  done
+}
+
+make_keys || { echo "FAIL: the keys of identity, events, audit, helpdesk, email, and pager"; exit 1; }
 
 # Remove a project of an earlier run.
 dc down -v --remove-orphans >/dev/null 2>&1
@@ -2575,6 +2792,17 @@ run_check "E14: notification endpoint refuses a provider that is not configured"
 run_check "E15: inbound read API refuses a sender token" test_email_inbound_refused
 run_check "E16: inbound read API needs a token" test_email_inbound_no_token
 run_check "E13: no secret, address, or subject in the email log" test_email_no_secret_in_logs
+
+run_check "021-S1: pager is healthy and ready, import container exited with 0" test_pager_healthy
+run_check "021-S2: pager Valkey ACL" test_pager_acl
+run_check "021-S3: Grafana has the contact point pager" test_pager_contact_point
+run_check "021-S4: a Grafana alert gets to the pager" test_pager_grafana_alert
+run_check "021-S5: service intake, trigger twice, resolve" test_pager_service_intake
+run_check "021-S6: responder acknowledges and resolves, audit entries" test_pager_responder
+run_check "021-S7: pager event types in the catalog" test_pager_event_types
+run_check "021-S8: intake refuses a wrong token" test_pager_wrong_token
+run_check "021-S9: network services cannot reach Grafana" test_pager_grafana_isolation
+run_check "021-S10: no secret in the pager, Grafana, and import logs" test_pager_no_secret_in_logs
 
 run_check "018-I1: events catalog has the 6 webhook endpoint types" test_webhook_events_catalog
 run_check "018-I2: signed webhook delivery to the receiver" test_webhook_delivery
