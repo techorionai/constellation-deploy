@@ -136,7 +136,7 @@ Limit: Loki, Tempo, Prometheus, and the collector have no authentication. A plat
 
 ## Identity
 
-The service `identity` is the identity provider of the platform. It uses the image `ghcr.io/techorionai/constellation-identity:0.10.0`. It uses the database `identity` and the Valkey user `identity` that the provisioning services make from the name `identity` in `CONSTELLATION_SERVICES`.
+The service `identity` is the identity provider of the platform. It uses the image `ghcr.io/techorionai/constellation-identity:0.10.1`. It uses the database `identity` and the Valkey user `identity` that the provisioning services make from the name `identity` in `CONSTELLATION_SERVICES`.
 
 ### Master key
 
@@ -252,7 +252,7 @@ The command prints the link and deletes the earlier unused links. Run it again t
 
 ## Events service
 
-The service `events` is the events service of the platform. It uses the image `ghcr.io/techorionai/constellation-events:0.3.1`, the database `events`, and the Valkey user `events`. It has no published port. Only services on the network `services` call it. Its admin port `9090` is not published.
+The service `events` is the events service of the platform. It uses the image `ghcr.io/techorionai/constellation-events:0.3.2`, the database `events`, and the Valkey user `events`. It has no published port. Only services on the network `services` call it. Its admin port `9090` is not published.
 
 - The events service is the first service client in Compose. It gets tokens from identity with a client key (see "Service clients"). It reads the private key as the Compose secret `events_client_key` from the file `EVENTS_CLIENT_KEY_FILE`.
 - It starts after identity is healthy. It is ready only after it publishes its manifest to identity with a client credentials token. If `readyz` does not give 200, examine `EVENTS_CLIENT_KEY_ID` and the clients file first.
@@ -320,7 +320,7 @@ An existing install gets the selectors after `docker compose run --rm provision-
 
 ## Audit service
 
-The service `audit` is the audit service of the platform. It uses the image `ghcr.io/techorionai/constellation-audit:0.2.1`, the database `audit`, and the Valkey user `audit`. It has no published port. Only services on the network `services` call it. Its API port `8080` and its admin port `9090` are not published.
+The service `audit` is the audit service of the platform. It uses the image `ghcr.io/techorionai/constellation-audit:0.2.2`, the database `audit`, and the Valkey user `audit`. It has no published port. Only services on the network `services` call it. Its API port `8080` and its admin port `9090` are not published.
 
 - It is a service client with no role. It reads the private key as the Compose secret `audit_client_key` from the file `AUDIT_CLIENT_KEY_FILE`. It is ready only after it publishes its manifest to identity. If `readyz` does not give 200, examine `AUDIT_CLIENT_KEY_ID` and the clients file first.
 - The manifest of the audit service has the role `reader`. Identity makes the role `audit:reader`, which gives the permission `audit:log:read`. Give this role to the person or the service that searches and exports audit entries.
@@ -330,7 +330,7 @@ The service `audit` is the audit service of the platform. It uses the image `ghc
 
 ## Helpdesk service
 
-The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/techorionai/constellation-helpdesk:0.3.0`, the database `helpdesk`, and the Valkey user `helpdesk`. It publishes its API port `8080` as `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}`. The admin port `9090` is not published.
+The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/techorionai/constellation-helpdesk:0.3.1`, the database `helpdesk`, and the Valkey user `helpdesk`. It publishes its API port `8080` as `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}`. The admin port `9090` is not published.
 
 - The helpdesk is a service client, as the events service is (see "Service clients"). Make its key with `bash scripts/new-service-client.sh helpdesk events:producer`. The role `events:producer` lets the helpdesk register its event types. The helpdesk reads the private key as the Compose secret `helpdesk_client_key` from the file `HELPDESK_CLIENT_KEY_FILE`.
 - It starts after identity and events are healthy. It is ready only after it publishes its event types and its manifest to the events service. If `readyz` does not give 200, examine `HELPDESK_CLIENT_KEY_ID` and the clients file first.
@@ -813,6 +813,20 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.13.0 to v0.13.1
+
+The release `v0.13.1` changes the images of identity (`0.10.0` to `0.10.1`), events (`0.3.1` to `0.3.2`), audit (`0.2.1` to `0.2.2`), and helpdesk (`0.3.0` to `0.3.1`). The 4 images use `constellation-platform-go` `v0.18.0` and the contract files of `v0.16.0`. The email image stays at `0.4.0` and uses `constellation-platform-go` `v0.17.0`. The new images add no setting and change no behavior on the wire. Do these steps in this order:
+
+1. Get the files of the release `v0.13.1`.
+2. Run `docker compose pull` and `docker compose up -d`.
+
+No `provision-valkey` step is necessary. The per-service stream ACL of `v0.13.0` is enough for the new images.
+
+### Roll back to v0.13.0
+
+1. Check out the release `v0.13.0`. It has the images identity `0.10.0`, events `0.3.1`, audit `0.2.1`, and helpdesk `0.3.0`.
+2. Run `docker compose up -d`.
 
 ## Upgrade from v0.12.0 to v0.13.0
 
