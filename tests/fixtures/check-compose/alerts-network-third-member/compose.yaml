@@ -1,0 +1,24 @@
+services:
+  grafana:
+    image: grafana/grafana:13.3.1
+    networks:
+      - observability
+      - alerts
+  pager:
+    image: ghcr.io/techorionai/constellation-pager:0.1.0
+    environment:
+      PAGER_RETENTION__AUDIT_STREAM__PERIOD: 24h
+    networks:
+      - services
+      - alerts
+  email:
+    image: ghcr.io/techorionai/constellation-email:0.4.0
+    environment:
+      EMAIL_RETENTION__AUDIT_STREAM__PERIOD: 24h
+    networks:
+      - alerts
+networks:
+  services:
+  observability:
+  alerts:
+    internal: true

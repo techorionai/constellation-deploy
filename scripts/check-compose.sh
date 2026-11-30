@@ -7,6 +7,7 @@
 # Checks 6 and 8 use the scripts of this repository.
 # Check 10: no AWS credential in compose.yaml, compose.ses.yaml, or .env.example.
 # Check 11: docker compose config works for each email provider with only the variables of that provider.
+# Check 12: the network "alerts" has exactly Grafana and the pager, and Grafana is not on the network "services".
 # Each failed check prints "ERROR: <check>: <file or value>". The exit code is 1.
 set -u
 
@@ -130,17 +131,17 @@ fi
 
 # 5. Each password, secret, token, and key in .env.example is a placeholder.
 # The variable name has the word PASSWORD, SECRET, TOKEN, or KEY between underscores.
-# 14 exact names hold no secret: IDENTITY_MASTER_KEY_FILE, EVENTS_CLIENT_KEY_FILE, AUDIT_CLIENT_KEY_FILE, HELPDESK_CLIENT_KEY_FILE,
+# 17 exact names hold no secret: IDENTITY_MASTER_KEY_FILE, EVENTS_CLIENT_KEY_FILE, AUDIT_CLIENT_KEY_FILE, HELPDESK_CLIENT_KEY_FILE,
 # EMAIL_CLIENT_KEY_FILE, EMAIL_SECRETS_MASTER_KEY_FILE, and EVENTS_SECRETS_MASTER_KEY_FILE (paths), IDENTITY_MASTER_KEY_ID, EVENTS_CLIENT_KEY_ID,
 # AUDIT_CLIENT_KEY_ID, HELPDESK_CLIENT_KEY_ID, EMAIL_CLIENT_KEY_ID, EMAIL_SECRETS_MASTER_KEY_ID, and
-# EVENTS_SECRETS_MASTER_KEY_ID (identifiers). They can have any value. No other name is exempt.
+# EVENTS_SECRETS_MASTER_KEY_ID (identifiers). PAGER_CLIENT_KEY_FILE and PAGER_GRAFANA_TOKEN_FILE (paths) and PAGER_CLIENT_KEY_ID (identifier) are also exempt. They can have any value. No other name is exempt.
 secret_re='^([A-Za-z0-9_]*_)?(PASSWORD|SECRET|TOKEN|KEY)(_[A-Za-z0-9_]*)?='
 if [ -f "$example_file" ]; then
   while IFS= read -r line; do
     name="${line%%=*}"
     value="${line#*=}"
     case "$name" in
-      IDENTITY_MASTER_KEY_FILE | IDENTITY_MASTER_KEY_ID | EVENTS_CLIENT_KEY_FILE | EVENTS_CLIENT_KEY_ID | AUDIT_CLIENT_KEY_FILE | AUDIT_CLIENT_KEY_ID | HELPDESK_CLIENT_KEY_FILE | HELPDESK_CLIENT_KEY_ID | EMAIL_CLIENT_KEY_FILE | EMAIL_CLIENT_KEY_ID | EMAIL_SECRETS_MASTER_KEY_FILE | EMAIL_SECRETS_MASTER_KEY_ID | EVENTS_SECRETS_MASTER_KEY_FILE | EVENTS_SECRETS_MASTER_KEY_ID) continue ;;
+      IDENTITY_MASTER_KEY_FILE | IDENTITY_MASTER_KEY_ID | EVENTS_CLIENT_KEY_FILE | EVENTS_CLIENT_KEY_ID | AUDIT_CLIENT_KEY_FILE | AUDIT_CLIENT_KEY_ID | HELPDESK_CLIENT_KEY_FILE | HELPDESK_CLIENT_KEY_ID | EMAIL_CLIENT_KEY_FILE | EMAIL_CLIENT_KEY_ID | EMAIL_SECRETS_MASTER_KEY_FILE | EMAIL_SECRETS_MASTER_KEY_ID | EVENTS_SECRETS_MASTER_KEY_FILE | EVENTS_SECRETS_MASTER_KEY_ID | PAGER_CLIENT_KEY_FILE | PAGER_CLIENT_KEY_ID | PAGER_GRAFANA_TOKEN_FILE) continue ;;
     esac
     if [ "$value" != "change-me" ]; then
       fail example-secret "$name"
@@ -267,11 +268,11 @@ done < <(find "$folder" -name '*.sh' -not -path '*/.git/*' -print0)
   check_no_whitespace TEST_PASSWORD "no-space-here" 2>/dev/null || exit 1
 ) || fail password-rules "provision/check-password.sh"
 
-# 9. Identity, events, the helpdesk, and the email service set the retention of the audit stream. Without it, the image default of
+# 9. Identity, events, the helpdesk, the email service, and the pager set the retention of the audit stream. Without it, the image default of
 # 168h applies and failed token requests can fill the Valkey memory. The check applies only
-# if the Compose file runs the identity image, the events image, the helpdesk image, or the email image.
+# if the Compose file runs the identity image, the events image, the helpdesk image, the email image, or the pager image.
 if [ -f "$compose_file" ]; then
-  for pair in "constellation-identity:IDENTITY_RETENTION__AUDIT_STREAM__PERIOD" "constellation-events:EVENTS_RETENTION__AUDIT_STREAM__PERIOD" "constellation-helpdesk:HELPDESK_RETENTION__AUDIT_STREAM__PERIOD" "constellation-email:EMAIL_RETENTION__AUDIT_STREAM__PERIOD"; do
+  for pair in "constellation-identity:IDENTITY_RETENTION__AUDIT_STREAM__PERIOD" "constellation-events:EVENTS_RETENTION__AUDIT_STREAM__PERIOD" "constellation-helpdesk:HELPDESK_RETENTION__AUDIT_STREAM__PERIOD" "constellation-email:EMAIL_RETENTION__AUDIT_STREAM__PERIOD" "constellation-pager:PAGER_RETENTION__AUDIT_STREAM__PERIOD"; do
     img="${pair%%:*}"
     var="${pair#*:}"
     if grep -qE "image:.*/$img:" "$compose_file" && ! grep -qE "^[[:space:]]+$var:[[:space:]]*[^[:space:]]" "$compose_file"; then
@@ -309,6 +310,27 @@ if [ -f "$compose_file" ] && [ -f "$example_file" ]; then
   done
   rm -rf "$provider_tmp"
   provider_tmp=""
+fi
+
+# 12. The network "alerts" has exactly Grafana and the pager. Grafana is not on the network "services".
+# Grafana must reach the pager, but not PostgreSQL or Valkey. The check runs only if a service
+# lists the network "alerts".
+if [ -f "$compose_file" ] && grep -qE '^      - alerts[[:space:]]*$' "$compose_file"; then
+  memberships="$(tr -d '\r' < "$compose_file" | awk '
+    /^[a-z]/ { top = $0; sub(/:.*/, "", top); next }
+    top != "services" { next }
+    /^  [a-z][a-z0-9_-]*:/ { svc = $0; sub(/^  /, "", svc); sub(/:.*/, "", svc); innet = 0; next }
+    /^    networks:/ { innet = 1; next }
+    /^    [a-z]/ { innet = 0; next }
+    innet && /^      - / { net = $0; sub(/^      - /, "", net); sub(/[[:space:]]*#.*/, "", net); print svc " " net }
+  ')"
+  alerts_members="$(printf '%s\n' "$memberships" | awk '$2 == "alerts" { print $1 }' | sort | tr '\n' ' ')"
+  if [ "$alerts_members" != "grafana pager " ]; then
+    fail alerts-network "the members of alerts are: ${alerts_members:-none}"
+  fi
+  if printf '%s\n' "$memberships" | grep -qx 'grafana services'; then
+    fail alerts-network "grafana is on the network services"
+  fi
 fi
 
 if [ "$failed" -ne 0 ]; then

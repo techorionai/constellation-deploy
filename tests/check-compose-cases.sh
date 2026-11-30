@@ -68,7 +68,7 @@ done < <(cd "$repo_root" && git ls-files -z '*.sh')
 email_config() {
   (cd "$repo_root" && \
     HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-    EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
+    EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
     docker compose --env-file "$1" config 2>&1)
 }
 
@@ -212,7 +212,7 @@ email_block() {
 email_ses_config() {
   (cd "$repo_root" && \
     HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-    EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
+    EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
     docker compose --env-file "$1" -f compose.yaml -f compose.ses.yaml config 2>&1)
 }
 if email_config "$tmp/env" | email_block | grep -q 'host_ip'; then
@@ -232,7 +232,7 @@ tmp="$(mktemp -d)"
 grep -v '^HELPDESK_PUBLIC_BASE_URL=' "$repo_root/tests/smoke.env" > "$tmp/env"
 helpdesk_output="$(cd "$repo_root" && \
   HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-  EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
+  EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
   docker compose --env-file "$tmp/env" config 2>&1)"
 helpdesk_code=$?
 if [ "$helpdesk_code" -ne 0 ] && printf '%s\n' "$helpdesk_output" | grep -qF 'HELPDESK_PUBLIC_BASE_URL'; then
@@ -245,16 +245,16 @@ fi
 rm -rf "$tmp"
 tmp=""
 
-# Default max_connections: an env file with no POSTGRES_MAX_CONNECTIONS gives the default max_connections=300.
+# Default max_connections: an env file with no POSTGRES_MAX_CONNECTIONS gives the default max_connections=350.
 tmp="$(mktemp -d)"
 grep -v '^POSTGRES_MAX_CONNECTIONS=' "$repo_root/tests/smoke.env" > "$tmp/env"
 if (cd "$repo_root" && CONSTELLATION_ENV_FILE="$tmp/env" \
   HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-  EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
-  docker compose --env-file "$tmp/env" config 2>&1) | grep -qF 'max_connections=300'; then
+  EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
+  docker compose --env-file "$tmp/env" config 2>&1) | grep -qF 'max_connections=350'; then
   echo "ok: default max_connections"
 else
-  echo "FAIL: default max_connections: the default of POSTGRES_MAX_CONNECTIONS is not 300"
+  echo "FAIL: default max_connections: the default of POSTGRES_MAX_CONNECTIONS is not 350"
   failed=1
 fi
 rm -rf "$tmp"
@@ -267,7 +267,7 @@ webhook_config() {
   shift
   (cd "$repo_root" && \
     HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-    EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
+    EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
     docker compose --env-file "$envfile" "$@" config 2>&1)
 }
 # Print the lines of one service in the output of docker compose config.
@@ -291,7 +291,7 @@ for var in EVENTS_SECRETS_MASTER_KEY_ID EVENTS_SECRETS_MASTER_KEY_FILE; do
   grep -v "^${var}=" "$repo_root/tests/smoke.env" > "$tmp/env2"
   if [ "$var" = "EVENTS_SECRETS_MASTER_KEY_FILE" ]; then
     out="$(cd "$repo_root" && HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k \
-      AUDIT_CLIENT_KEY_FILE=./k EMAIL_CLIENT_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
+      AUDIT_CLIENT_KEY_FILE=./k EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
       docker compose --env-file "$tmp/env2" config 2>&1)"
   else
     out="$(webhook_config "$tmp/env2")"
@@ -370,6 +370,61 @@ else
   echo "$rot_out"
   failed=1
 fi
+rm -rf "$tmp"
+tmp=""
+
+# Plan 021 U7 to U9: the Grafana entrypoint reads the intake token of the pager from its secret file.
+# GRAFANA_RUN_SCRIPT is a stub that prints the token. PAGER_GRAFANA_TOKEN_FILE_PATH is the token file.
+tmp="$(mktemp -d)"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nprintf "%%s" "$PAGER_GRAFANA_TOKEN"\n' > "$tmp/run.sh"
+chmod +x "$tmp/run.sh"
+good_token="pgi_$(printf 'A%.0s' $(seq 1 43))"
+run_entrypoint() {
+  GF_SECURITY_ADMIN_PASSWORD=a-long-enough-test-value GF_SECURITY_SECRET_KEY=a-long-enough-test-value \
+    GRAFANA_RUN_SCRIPT="$tmp/run.sh" PAGER_GRAFANA_TOKEN_FILE_PATH="$1" \
+    sh "$repo_root/provision/grafana-entrypoint.sh" 2>&1
+}
+
+# U7: no token file stops the start. The message names the file.
+u7_out="$(run_entrypoint "$tmp/missing")"
+u7_code=$?
+if [ "$u7_code" -ne 0 ] && printf '%s\n' "$u7_out" | grep -qF "$tmp/missing"; then
+  echo "ok: 021-U7: no token file stops the Grafana entrypoint"
+else
+  echo "FAIL: 021-U7: expected a failure that names the token file, got exit code $u7_code"
+  echo "$u7_out"
+  failed=1
+fi
+
+# U8: a token file with LF or CRLF at the end gives the token with no CR and no LF.
+u8_ok=1
+printf '%s\n' "$good_token" > "$tmp/lf"
+printf '%s\r\n' "$good_token" > "$tmp/crlf"
+printf '%s' "$good_token" > "$tmp/none"
+for name in lf crlf none; do
+  u8_out="$(run_entrypoint "$tmp/$name")"
+  if [ "$u8_out" != "$good_token" ]; then
+    echo "FAIL: 021-U8: the token from the file $name is wrong"
+    u8_ok=0
+  fi
+done
+[ "$u8_ok" -eq 1 ] && echo "ok: 021-U8: the entrypoint deletes one LF or CRLF from the token" || failed=1
+
+# U9: a token of the wrong form and an empty file stop the start. The message names the file and has no token.
+printf '%s\n' "pgi_short-secret-value" > "$tmp/bad"
+: > "$tmp/empty"
+u9_ok=1
+for name in bad empty; do
+  u9_out="$(run_entrypoint "$tmp/$name")"
+  u9_code=$?
+  if [ "$u9_code" -eq 0 ] || ! printf '%s\n' "$u9_out" | grep -qF "$tmp/$name" || printf '%s\n' "$u9_out" | grep -qF 'short-secret-value'; then
+    echo "FAIL: 021-U9: the token file $name did not stop the entrypoint as expected (exit code $u9_code)"
+    echo "$u9_out"
+    u9_ok=0
+  fi
+done
+[ "$u9_ok" -eq 1 ] && echo "ok: 021-U9: a bad or empty token file stops the entrypoint" || failed=1
 rm -rf "$tmp"
 tmp=""
 
