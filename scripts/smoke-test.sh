@@ -351,6 +351,7 @@ test_new_service() {
   sed -e "s|^CONSTELLATION_ENV_FILE=.*|CONSTELLATION_ENV_FILE=$extra_env_file|" \
     -e 's|^CONSTELLATION_SERVICES=.*|CONSTELLATION_SERVICES=smoke_a,smoke_b,identity,events,audit,smoke_c|' \
     -e 's|^VALKEY_SCRIPTING_SERVICES=.*|VALKEY_SCRIPTING_SERVICES=|' \
+    -e 's|^EVENT_STREAM_CONSUMERS=.*|EVENT_STREAM_CONSUMERS=events:*,smoke_a:smoke_b|' \
     "$env_file" > "$extra_env_file"
   {
     echo "SMOKE_C_DB_PASSWORD=$pw_db"
@@ -2538,13 +2539,18 @@ pager_alert_id() {
 # 021-S4: Grafana sends an alert to the pager. The test posts a firing alert to the Alertmanager of
 # Grafana. The root policy sends it to the contact point pager. The group wait is 30 seconds.
 test_pager_grafana_alert() {
-  local token summary start end id now
+  local token summary start end id now later reply
   summary="Smoke alert $(openssl rand -hex 6)"
   token="$(client_token smoke_pager_responder pager "pager:alert:read pager:alert:manage")" || { echo "$token"; return 1; }
   now="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
-  start="[{\"labels\":{\"alertname\":\"SmokePager021\",\"severity\":\"warning\"},\"annotations\":{\"summary\":\"$summary\"},\"startsAt\":\"$now\"}]"
-  gcurl -fsS -u "admin:$(envval GRAFANA_ADMIN_PASSWORD)" -X POST -H 'Content-Type: application/json' -d "$start" \
-    http://localhost:3000/api/alertmanager/grafana/api/v2/alerts >/dev/null || { echo "the alert post to Grafana failed"; return 1; }
+  later="$(date -u -d '+10 minutes' +%Y-%m-%dT%H:%M:%S.000Z)"
+  start="[{\"labels\":{\"alertname\":\"SmokePager021\",\"severity\":\"warning\"},\"annotations\":{\"summary\":\"$summary\"},\"startsAt\":\"$now\",\"endsAt\":\"$later\"}]"
+  reply="$(gcurl -sS -w ' HTTP %{http_code}' -u "admin:$(envval GRAFANA_ADMIN_PASSWORD)" -X POST -H 'Content-Type: application/json' -d "$start" \
+    http://localhost:3000/api/alertmanager/grafana/api/v2/alerts 2>&1)"
+  case "$reply" in
+    *"HTTP 2"*) ;;
+    *) echo "the alert post to Grafana failed: $reply"; return 1 ;;
+  esac
   end=$((SECONDS + 150))
   while :; do
     id="$(pager_alert_id "$token" "$summary")"
