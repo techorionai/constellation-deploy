@@ -217,6 +217,35 @@ if ! VALKEY_SCRIPTING_SERVICES=crm sh "$repo_root/provision/valkey.sh" --check-n
   fail provision-scripting "the message for a name that is not in the list does not name VALKEY_SCRIPTING_SERVICES"
 fi
 
+# C2: the lists EVENT_STREAM_CONSUMERS and EVENT_STREAM_READERS. Each item is <svc>:<app>. The check
+# runs with no server. The default values skip the items of a service that is not in the list.
+stream_check() {
+  # $1 = variable name. $2 = value. $3 = service list. $4 = expected exit code.
+  local code out
+  out=$(env "$1=$2" sh "$repo_root/provision/valkey.sh" --check-names "$3" 2>&1)
+  code=$?
+  if [ "$code" -ne "$4" ]; then
+    fail provision-streams "$1=$2 with $3 gave exit code $code"
+  fi
+  if [ "$4" -ne 0 ] && ! printf '%s' "$out" | grep -q "$1"; then
+    fail provision-streams "the message for $1=$2 does not name $1"
+  fi
+}
+stream_check EVENT_STREAM_CONSUMERS '' identity,events,audit 0
+stream_check EVENT_STREAM_READERS '' identity,events,audit 0
+stream_check EVENT_STREAM_CONSUMERS 'events:*,identity:audit' identity,events,audit 0
+stream_check EVENT_STREAM_READERS 'events:identity' identity,events,audit 0
+stream_check EVENT_STREAM_CONSUMERS 'Bad:identity' identity,events,audit 1
+stream_check EVENT_STREAM_CONSUMERS 'events:a-b' identity,events,audit 1
+stream_check EVENT_STREAM_CONSUMERS 'events' identity,events,audit 1
+stream_check EVENT_STREAM_CONSUMERS 'events:*,' identity,events,audit 1
+stream_check EVENT_STREAM_CONSUMERS 'crm:identity' identity,events,audit 1
+stream_check EVENT_STREAM_READERS 'events:*' identity,events,audit 1
+stream_check EVENT_STREAM_READERS 'events:' identity,events,audit 1
+stream_check EVENT_STREAM_READERS 'default:identity' identity,events,audit 1
+stream_check EVENT_STREAM_READERS 'crm:identity' identity,events,audit 1
+stream_check EVENT_STREAM_READERS 'events:a;b' identity,events,audit 1
+
 # 7. No shell file has a CR character.
 while IFS= read -r -d '' file; do
   if has_cr "$file"; then
