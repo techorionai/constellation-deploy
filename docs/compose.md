@@ -1,6 +1,6 @@
 # Docker Compose base
 
-`compose.yaml` runs the base of the platform on one host: PostgreSQL, Valkey, and the Grafana LGTM stack (OpenTelemetry Collector, Prometheus, Loki, Tempo, and Grafana). Each part is a separate container. It also runs the platform services identity, events, audit, helpdesk, and email. The profile `mailpit` adds an SMTP test server.
+`compose.yaml` runs the base of the platform on one host: PostgreSQL, Valkey, and the Grafana LGTM stack (OpenTelemetry Collector, Prometheus, Loki, Tempo, and Grafana). Each part is a separate container. It also runs the platform services identity, events, audit, helpdesk, email, and pager. The profile `mailpit` adds an SMTP test server. Grafana sends its alerts to the pager.
 
 ## Requirements
 
@@ -31,14 +31,23 @@
    bash scripts/new-service-client.sh audit
    bash scripts/new-service-client.sh helpdesk events:producer
    bash scripts/new-service-client.sh email events:producer
+   bash scripts/new-service-client.sh pager events:producer
    ```
 
-   Then set the owner of the key as the script prints (`sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem`). On Docker Desktop, use the fallback in "Service clients".
+   Then set the owner of the key as the script prints (`sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem secrets/pager-client-key.pem`). On Docker Desktop, use the fallback in "Service clients".
+
+   Make the intake token of Grafana for the pager (see "Pager service"):
+
+   ```sh
+   printf 'pgi_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\r\n')" > secrets/pager-grafana-token
+   # On Linux: sudo chown 65532:0 secrets/pager-grafana-token && chmod 0440 secrets/pager-grafana-token
+   # On Docker Desktop: chmod 0444 secrets/pager-grafana-token and chmod 0700 secrets
+   ```
 
    Also set `EMAIL_SMTP_HOST` in `.env` to the host of your SMTP server, or select the SES provider (see "Select the email provider"). The value `change-me` makes each send fail (see "Email service"). For a local test, use Mailpit (see "Mailpit").
 
 6. Start the base: `docker compose up -d`.
-7. Examine the states: `docker compose ps`. The services `postgres`, `valkey`, `prometheus`, `grafana`, `identity`, `events`, `audit`, `helpdesk`, and `email` show `healthy`. With the profile `mailpit`, the service `mailpit` also shows `healthy`. The collector, Loki, and Tempo show `running`, because their images have no shell for a health check. The services `provision-postgres` and `provision-valkey` show `exited (0)`.
+7. Examine the states: `docker compose ps`. The services `postgres`, `valkey`, `prometheus`, `grafana`, `identity`, `events`, `audit`, `helpdesk`, `email`, and `pager` show `healthy`. With the profile `mailpit`, the service `mailpit` also shows `healthy`. The collector, Loki, and Tempo show `running`, because their images have no shell for a health check. The services `provision-postgres`, `provision-valkey`, and `pager-import-grafana-source` show `exited (0)`.
 8. Open Grafana at `http://127.0.0.1:3000`. Log in with `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD`.
 
 Use `docker compose up -d` and not `docker compose up -d --wait` for the base. Compose 5 returns an error for `--wait` when a one-shot service exits and no other service depends on it. A service block that depends on both provisioning services (see "Add a service") works with `--wait`.
@@ -51,13 +60,13 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | -------- | ------- | --- |
 | `CONSTELLATION_SERVICES` | empty | Names of the platform services. Comma-separated. |
 | `VALKEY_SCRIPTING_SERVICES` | empty | Names of the services that can run `EVAL` and `EVALSHA` on their own Valkey keys. Each name must be in `CONSTELLATION_SERVICES`. The email service needs it. See "Email service". |
-| `EVENT_STREAM_CONSUMERS` | `events:*` | The services that consume event streams. Each item is `<svc>:<app>`. A comma separates the items. `<app>` can be `*`. See "Event stream ACL". |
-| `EVENT_STREAM_READERS` | `helpdesk:identity,email:identity` | The services that read an event stream with `XRANGE` and `XINFO STREAM` only. Each item is `<svc>:<app>`. See "Event stream ACL". |
+| `EVENT_STREAM_CONSUMERS` | `events:*,pager:events` | The services that consume event streams. Each item is `<svc>:<app>`. A comma separates the items. `<app>` can be `*`. See "Event stream ACL". |
+| `EVENT_STREAM_READERS` | `helpdesk:identity,email:identity,pager:identity` | The services that read an event stream with `XRANGE` and `XINFO STREAM` only. Each item is `<svc>:<app>`. See "Event stream ACL". |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD` | `postgres`, none | PostgreSQL admin. |
-| `POSTGRES_MAX_CONNECTIONS` | `300` | `max_connections` of PostgreSQL. |
+| `POSTGRES_MAX_CONNECTIONS` | `350` | `max_connections` of PostgreSQL. |
 | `VALKEY_ADMIN_PASSWORD` | none | Password of the Valkey `default` (admin) user. |
 | `VALKEY_MAXMEMORY` | `256mb` | Memory limit of Valkey. See "Valkey" for the sizing rules. |
-| `AUDIT_STREAM_RETENTION` | `24h` | Age limit of the audit streams of identity, events, the helpdesk, and the email service. See "Audit stream retention". |
+| `AUDIT_STREAM_RETENTION` | `24h` | Age limit of the audit streams of identity, events, the helpdesk, the email service, and the pager. See "Audit stream retention". |
 | `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | `admin`, none | Grafana admin. |
 | `GRAFANA_SECRET_KEY` | none | Key that Grafana uses to encrypt the secrets in its database. A change later makes the stored data source secrets unreadable. |
 | `SERVICE_DB_CONNECTION_LIMIT` | `50` | Maximum number of connections for each service role in PostgreSQL. Keep the number of services times this value lower than `POSTGRES_MAX_CONNECTIONS`. |
@@ -84,6 +93,9 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | `EMAIL_DB_PASSWORD`, `EMAIL_DB_PASSWORD_URLENCODED`, `EMAIL_VALKEY_PASSWORD` | none | Database and Valkey passwords of the email service. The second value is the URL-encoded form of the first. |
 | `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID` | none | Path of the client key file of the email service on the host, and the ID of the key. The ID is not a secret. |
 | `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID` | none | Path of the master key file of the email service on the host, and the ID of the key. The ID is not a secret. |
+| `PAGER_DB_PASSWORD`, `PAGER_DB_PASSWORD_URLENCODED`, `PAGER_VALKEY_PASSWORD` | none | Database and Valkey passwords of the pager. The second value is the URL-encoded form of the first. |
+| `PAGER_CLIENT_KEY_FILE`, `PAGER_CLIENT_KEY_ID` | none | Path of the client key file of the pager on the host, and the ID of the key. The ID is not a secret. |
+| `PAGER_GRAFANA_TOKEN_FILE` | none | Path of the file with the intake token of Grafana on the host. See "Pager service". |
 | `EMAIL_PROVIDER` | `smtp` | The provider of the email service: `smtp` or `ses`. See "Select the email provider". |
 | `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_TLS` | empty, `587`, `starttls` | Host, port, and TLS mode of the SMTP server. The TLS mode is `starttls`, `implicit`, or `none`. Only the provider `smtp` uses them. The host is necessary for this provider. |
 | `EMAIL_SES_REGION`, `EMAIL_SES_SNS_TOPIC_ARNS`, `EMAIL_SES_CONFIGURATION_SET` | empty | The SES region, the SNS topic ARNs (1 to 10), and the optional configuration set. Only the provider `ses` uses them. The region and the topic ARNs are necessary for this provider. |
@@ -123,9 +135,10 @@ Do not publish other ports. This includes the OTLP ports of the collector (4317 
 
 ## Networks
 
-The base has four networks.
+The base has five networks.
 
-- `services` has `postgres`, `valkey`, the two provisioning services, `otel-collector`, `identity`, `events`, `audit`, `helpdesk`, `email`, and each later platform service.
+- `services` has `postgres`, `valkey`, the two provisioning services, `otel-collector`, `identity`, `events`, `audit`, `helpdesk`, `email`, `pager`, `pager-import-grafana-source`, and each later platform service.
+- `alerts` is an internal network (`internal: true`). It has `grafana` and `pager` only. Grafana sends its alerts to the pager on this network. Grafana is not on `services`, so it cannot reach PostgreSQL or Valkey. The static check 12 enforces this.
 - `mail` has `email` and `mailpit` only. Mailpit has no login, so a platform service must not reach it.
 - `observability` has `otel-collector`, `prometheus`, `loki`, `tempo`, and `grafana`.
 - `webhooks` is an internal network (`internal: true`). It has `events` and `webhook-receiver` only. The receiver is the test receiver of the smoke test (profile `webhook-receiver`). It has no published port and no access to the stores, to the admin ports, or to the other services.
@@ -305,16 +318,16 @@ The network `services` has external access, so the events service can send to a 
 `provision-valkey` gives each Valkey user the selectors for the event streams. The rule is per service. The text is the same as `streams/valkey.ACLSelectors` of `constellation-platform-go` `v0.17.0`. The order is producer, consumer, reader.
 
 - Producer: `(~events.stream:<svc> +xadd +xtrim)`. Each service gets it. It lets a service write and trim only its own stream.
-- Consumer: `(~events.stream:<app> +xreadgroup +xack +xautoclaim +xpending +xinfo|groups +xinfo|stream +xinfo|consumers +xgroup|create +xgroup|createconsumer +xgroup|delconsumer +xrange)`. A service gets it only for the streams that it consumes. The setting `EVENT_STREAM_CONSUMERS` gives them. The default is `events:*`. Only the events service consumes event streams, so only the user `events` has consumer group commands, on all event streams.
-- Reader: `(%R~events.stream:<app> +xrange +xinfo|stream)`. The key access is read only. The setting `EVENT_STREAM_READERS` gives them. The default is `helpdesk:identity,email:identity`. The revocation listener of the helpdesk and the email service reads `events.stream:identity` with `XINFO STREAM` and `XRANGE` only. It uses no consumer group.
+- Consumer: `(~events.stream:<app> +xreadgroup +xack +xautoclaim +xpending +xinfo|groups +xinfo|stream +xinfo|consumers +xgroup|create +xgroup|createconsumer +xgroup|delconsumer +xrange)`. A service gets it only for the streams that it consumes. The setting `EVENT_STREAM_CONSUMERS` gives them. The default is `events:*,pager:events`. The events service consumes all event streams. The pager consumes the stream of the events service (`events.stream:events`).
+- Reader: `(%R~events.stream:<app> +xrange +xinfo|stream)`. The key access is read only. The setting `EVENT_STREAM_READERS` gives them. The default is `helpdesk:identity,email:identity,pager:identity`. The revocation listener of the helpdesk, the email service, and the pager reads `events.stream:identity` with `XINFO STREAM` and `XRANGE` only. It uses no consumer group.
 
 A selector has all the key patterns of its kind, sorted, with no duplicates. The pattern `events.stream:*` replaces the other consumer patterns. A reader app that a consumer pattern covers is not in the reader selector. A selector with no pattern is not in the rule.
 
-The 2 settings have items of the form `<svc>:<app>`. A comma separates the items. Each name must match the name rule of a service. The app `*` is valid for a consumer only. An unset or empty value gives the default. The script skips each default item whose service is not in `CONSTELLATION_SERVICES`, so a partial install works. For a value that you set, each service must be in `CONSTELLATION_SERVICES`. If not, `provision-valkey` stops with an error that names the variable. A custom consumer of event streams needs an item in `EVENT_STREAM_CONSUMERS`. Keep `events:*` in the value, because a value that you set replaces the default. `XINFO STREAM` also permits the `FULL` form. It shows group names, consumer names, and pending entry IDs. The ACL cannot limit this argument.
+The 2 settings have items of the form `<svc>:<app>`. A comma separates the items. Each name must match the name rule of a service. The app `*` is valid for a consumer only. An unset or empty value gives the default. The script skips each default item whose service is not in `CONSTELLATION_SERVICES`, so a partial install works. For a value that you set, each service must be in `CONSTELLATION_SERVICES`. If not, `provision-valkey` stops with an error that names the variable. A custom consumer of event streams needs an item in `EVENT_STREAM_CONSUMERS`. Keep `events:*` and `pager:events` in the value of `EVENT_STREAM_CONSUMERS`, and keep `pager:identity` in the value of `EVENT_STREAM_READERS`, because a value that you set replaces the default. Without the pager items, the pager does not consume events and does not read the revocation events. `XINFO STREAM` also permits the `FULL` form. It shows group names, consumer names, and pending entry IDs. The ACL cannot limit this argument.
 
 The stream key prefix is `events.stream:`. It has a dot. A service name cannot have a dot, so the pattern `<svc>:*` of the root rule never matches a stream key.
 
-Limit: the ACL cannot limit the group name, because it is an argument and not a key. A service that has consumer group commands on a stream can touch each group on that stream. It can acknowledge or claim the messages of the group of another service, and delete a consumer of another group. Thus only the services that consume a stream get these commands on it. With the default settings, only the events service has them on event streams. No service can write or trim the stream of another app, and no service can delete a stream.
+Limit: the ACL cannot limit the group name, because it is an argument and not a key. A service that has consumer group commands on a stream can touch each group on that stream. It can acknowledge or claim the messages of the group of another service, and delete a consumer of another group. Thus only the services that consume a stream get these commands on it. With the default settings, only the events service and the pager have them, and the pager has them on the stream of the events service only. No service can write or trim the stream of another app, and no service can delete a stream.
 
 An existing install gets the selectors after `docker compose run --rm provision-valkey`.
 
@@ -555,9 +568,44 @@ Open the UI at `http://127.0.0.1:8025` to see each email that the service sent. 
 
 See "Upgrade from v0.10.0 to v0.11.0". The smoke test makes the clients `smoke_email` (role `email:sender`) and `smoke_email_admin` (role `email:admin`). The admin makes a sender rule and a template. The sender sends the template to Mailpit, and the test reads the message from the Mailpit API. Then it examines the audit entry, the 7 event types, the denied cases, the refusal of the inbound read API, the secrets store, and the logs (checks E1 to E16).
 
+## Pager service
+
+The pager receives alerts from Grafana and from services, groups them, and tracks the acknowledge and resolve steps. The image is `ghcr.io/techorionai/constellation-pager:0.1.0`. The service has no published port (the callers are in the Compose networks). To reach the API from the host, use a port forward.
+
+- Make the client key with `bash scripts/new-service-client.sh pager events:producer`. Set `PAGER_CLIENT_KEY_FILE` and `PAGER_CLIENT_KEY_ID` in `.env`. Make the clients of the callers with the roles `pager:reporter`, `pager:responder`, `pager:viewer`, or `pager:admin`. Restart identity after you change the clients file.
+- Set `PAGER_DB_PASSWORD`, `PAGER_DB_PASSWORD_URLENCODED`, and `PAGER_VALKEY_PASSWORD` in `.env`. Add `pager` to `CONSTELLATION_SERVICES`. The pool limit is 10 connections for the service. `POSTGRES_MAX_CONNECTIONS` is 350 for 6 services with the limit 50. Raise it when you add a service.
+- The secrets store of the pager needs a master key. It comes with techorionai/constellation-deploy#42. This release gives the pager no master key.
+- The pager sets the age limit of its audit stream with `AUDIT_STREAM_RETENTION` (see "Audit stream retention").
+
+### Intake token of Grafana
+
+Grafana sends its alerts to `http://pager:8080/v1/intake/grafana` with a static intake token. The token is the Compose file secret `pager_grafana_token`. `PAGER_GRAFANA_TOKEN_FILE` in `.env` gives the path of the file. Do not put the token in `.env` or in `environment`. A value in `environment` shows in `docker inspect`.
+
+1. Make the file as the install steps say. The token has the form `pgi_` and 43 characters of `A-Z`, `a-z`, `0-9`, `-`, and `_`.
+2. Set the owner and the mode of the file. 2 users read it: the pager user (UID 65532) and the Grafana user (UID 472, GID 0). On Linux, run `sudo chown 65532:0 secrets/pager-grafana-token` and `chmod 0440 secrets/pager-grafana-token`. On Docker Desktop, run `chmod 0444` on the file and `chmod 0700` on the folder `secrets/`. The mode `0400` with the owner `65532:65532` that the key files use stops Grafana from reading the file.
+3. The one-shot container `pager-import-grafana-source` runs `pager alert-sources import` with the file. It makes the alert source `grafana` in the pager database, or it changes its token. The command is idempotent. It runs the migrations first, so it has the database settings of the pager only. The pager and Grafana start after it exits with 0.
+4. The entrypoint of Grafana reads the file into the variable `PAGER_GRAFANA_TOKEN`. It deletes one LF or CRLF at the end. It checks the form of the token. A missing file, an empty file, or a token of the wrong form stops the start. The message names the file and does not show the value.
+
+If Grafana does not start, read `docker compose logs pager-import-grafana-source` and `docker compose logs grafana`. A failed import (a wrong token file, a database error) stops Grafana. Grafana depends on the import so that its first alert does not get 401.
+
+To rotate the token:
+
+1. Write the new token to the file `PAGER_GRAFANA_TOKEN_FILE`.
+2. Run `docker compose up -d --force-recreate pager-import-grafana-source grafana`. A new file content does not change the Compose config of `grafana`, so `docker compose up -d` alone does not recreate Grafana, and Grafana keeps the old token. The import command has no grace period, so the old token stops at once. Grafana requests can get 401 in the short time between the import and the start of Grafana. Grafana repeats a failed request.
+
+### Grafana alerting
+
+The file `config/grafana/provisioning/alerting/pager.yaml` has the contact point `pager` (a webhook with the Bearer token and `maxAlerts` 100) and the root notification policy. The policy sends all alerts to the contact point `pager`. It groups by `grafana_folder` and `alertname`. It uses `group_wait` 30s, `group_interval` 5m, and `repeat_interval` 4h. Set the label `severity` to `critical`, `warning`, or `info` on an alert rule. A rule with no label gets the default severity of the alert source (`critical`).
+
+The provisioned root policy replaces a root policy that a user made in the Grafana UI. Before you upgrade, copy a custom policy into a provisioning file.
+
+### Smoke test
+
+The smoke test makes the clients `smoke_pager_reporter` (role `pager:reporter`) and `smoke_pager_responder` (role `pager:responder`). It posts a firing alert to the Alertmanager of Grafana and waits until the alert is in the pager. Then it checks the service intake, the acknowledge and resolve steps with their audit entries, the event types, the refusal of a wrong intake token, the network isolation of Grafana, and the logs (checks 021-S1 to 021-S10).
+
 ## Audit stream retention
 
-Identity, events, the helpdesk, and the email service trim their audit stream by age. `compose.yaml` sets `IDENTITY_RETENTION__AUDIT_STREAM__PERIOD`, `EVENTS_RETENTION__AUDIT_STREAM__PERIOD`, `HELPDESK_RETENTION__AUDIT_STREAM__PERIOD`, and `EMAIL_RETENTION__AUDIT_STREAM__PERIOD` to `AUDIT_STREAM_RETENTION`. The default is `24h`. The image default is `168h`.
+Identity, events, the helpdesk, the email service, and the pager trim their audit stream by age. `compose.yaml` sets `IDENTITY_RETENTION__AUDIT_STREAM__PERIOD`, `EVENTS_RETENTION__AUDIT_STREAM__PERIOD`, `HELPDESK_RETENTION__AUDIT_STREAM__PERIOD`, `EMAIL_RETENTION__AUDIT_STREAM__PERIOD`, and `PAGER_RETENTION__AUDIT_STREAM__PERIOD` to `AUDIT_STREAM_RETENTION`. The default is `24h`. The image default is `168h`.
 
 - The trim also deletes entries that the audit service did not read. If the audit service stops for longer than the period, the platform loses audit entries without a sign. Set `AUDIT_STREAM_RETENTION` to a value that is longer than the longest stop of the audit service. After a stop, examine the audit service and make it read the streams before the period ends.
 - A short period keeps the streams small. Identity writes a `denied` audit entry for each failed request to `/oauth/token`. An unauthenticated caller can make these entries. Identity `0.9.0` and later limit them with four buckets. A request of an unauthenticated caller goes through `token_denied` (30 in 1 minute for each IP), `token_denied_daily` (1000 in 24 hours for each IP), and `token_denied_global` (100000 in 24 hours). A request of a client that authenticated goes through `token_denied` and `token_denied_client` (600 in 1 hour for each client ID). The counter `identity.audit.denied_dropped` counts the dropped entries, with the `reason` values `rate_limit_token_denied`, `rate_limit_token_denied_daily`, `rate_limit_token_denied_global`, `rate_limit_token_denied_client`, `rate_limit_admin_denied`, `rate_limit_admin_denied_daily`, and `fallback_limit`. Watch it in Grafana. An attacker can use up the global bucket and stop the denied token entries of unauthenticated callers for 24 hours. The denied token entries of authenticated clients still pass. Behind a proxy without `IDENTITY_TRUSTED_PROXIES`, all clients share one `token_denied` bucket. See "Valkey" for the sizing rules.
@@ -739,9 +787,9 @@ bash tests/new-service-client-cases.sh  # Tests of scripts/new-service-client.sh
 bash scripts/smoke-test.sh           # Live containers. Takes some minutes.
 ```
 
-Check 3 reads the published ports of `compose.yaml` alone and of `compose.yaml` with `compose.ses.yaml`. Check 10 stops an AWS credential variable in `compose.yaml`, `compose.ses.yaml`, and `.env.example`. Check 11 runs `docker compose config` for the provider `smtp` with no SES variable, and for the provider `ses` with no SMTP variable.
+Check 3 reads the published ports of `compose.yaml` alone and of `compose.yaml` with `compose.ses.yaml`. Check 10 stops an AWS credential variable in `compose.yaml`, `compose.ses.yaml`, and `.env.example`. Check 11 runs `docker compose config` for the provider `smtp` with no SES variable, and for the provider `ses` with no SMTP variable. Check 12 makes sure that the network `alerts` has `grafana` and `pager` only, and that Grafana is not on the network `services`.
 
-Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the 14 exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, `AUDIT_CLIENT_KEY_ID`, `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID`, `EVENTS_SECRETS_MASTER_KEY_FILE`, and `EVENTS_SECRETS_MASTER_KEY_ID` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
+Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the 17 exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, `AUDIT_CLIENT_KEY_ID`, `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID`, `EVENTS_SECRETS_MASTER_KEY_FILE`, `EVENTS_SECRETS_MASTER_KEY_ID`, `PAGER_CLIENT_KEY_FILE`, `PAGER_CLIENT_KEY_ID`, and `PAGER_GRAFANA_TOKEN_FILE` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
 
 The smoke test also checks the revocation of a personal API token. It makes a user and a token in the identity database. The client `smoke_identity_admin` has the role `identity:admin` and revokes the token. The test checks that the helpdesk and the email service refuse the token within 5 s of the revoke, and that the user `email` has no consumer group command on `events.stream:identity`. The key of the client stays on the host.
 
@@ -813,6 +861,22 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.13.1 to v0.14.0
+
+The release `v0.14.0` adds the pager service (`0.1.0`), the one-shot container `pager-import-grafana-source`, the network `alerts`, and the Grafana contact point `pager`. Do these steps in this order:
+
+1. Get the files of the release `v0.14.0`.
+2. Copy a custom root notification policy of Grafana into a provisioning file. The provisioned root policy replaces a policy that you made in the UI.
+3. Add the pager variables from `.env.example` to `.env`: `PAGER_DB_PASSWORD`, `PAGER_DB_PASSWORD_URLENCODED`, `PAGER_VALKEY_PASSWORD`, `PAGER_CLIENT_KEY_FILE`, `PAGER_CLIENT_KEY_ID`, and `PAGER_GRAFANA_TOKEN_FILE`. Add `pager` to `CONSTELLATION_SERVICES`. Set `POSTGRES_MAX_CONNECTIONS` to 350 or more. A change of this value needs a restart of PostgreSQL.
+4. If you set `EVENT_STREAM_CONSUMERS` or `EVENT_STREAM_READERS`, add `pager:events` to the first and `pager:identity` to the second.
+5. Make the client key (`bash scripts/new-service-client.sh pager events:producer`) and the token file (see "Install"). Set the owner and the mode. Restart identity so that it reads the new client: `docker compose restart identity`.
+6. Run `docker compose pull` and `docker compose up -d`. The provisioning services make the database and the Valkey user of the pager.
+
+### Roll back to v0.13.1
+
+1. Check out the release `v0.13.1`.
+2. Run `docker compose up -d --remove-orphans`. Grafana starts with no contact point `pager` and the old policy file state. The database and the Valkey user of the pager stay. Remove `pager` from `CONSTELLATION_SERVICES` and run `docker compose run --rm provision-valkey` to remove the Valkey user. The database `pager` stays until you delete it.
 
 ## Upgrade from v0.13.0 to v0.13.1
 

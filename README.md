@@ -4,7 +4,7 @@ Deployment files of the Constellation platform.
 
 ## Compose base
 
-`compose.yaml` runs PostgreSQL, Valkey, and the Grafana LGTM stack (OpenTelemetry Collector, Prometheus, Loki, Tempo, and Grafana) on one host. A provisioning step makes one PostgreSQL database and role, and one Valkey ACL user, for each platform service. The first platform services are `identity`, the identity provider, `events`, the events service, `audit`, the audit service, `helpdesk`, the helpdesk service, and `email`, the email service. The profile `mailpit` adds an SMTP test server.
+`compose.yaml` runs PostgreSQL, Valkey, and the Grafana LGTM stack (OpenTelemetry Collector, Prometheus, Loki, Tempo, and Grafana) on one host. A provisioning step makes one PostgreSQL database and role, and one Valkey ACL user, for each platform service. The first platform services are `identity`, the identity provider, `events`, the events service, `audit`, the audit service, `helpdesk`, the helpdesk service, `email`, the email service, and `pager`, the pager service. The profile `mailpit` adds an SMTP test server.
 
 ```sh
 cp .env.example .env
@@ -15,14 +15,18 @@ chmod 0700 secrets
 openssl rand -base64 32 > secrets/identity-master-key
 # On Linux: sudo chown 65532:65532 secrets/identity-master-key && chmod 0400 secrets/identity-master-key
 # Where you cannot change the owner: chmod 0444 secrets/identity-master-key (see docs/compose.md).
-# Make the client keys of the events, audit, helpdesk, and email services and the clients file of identity.
+# Make the client keys of the events, audit, helpdesk, email, and pager services and the clients file of identity.
 bash scripts/new-service-client.sh events
 bash scripts/new-service-client.sh audit
 bash scripts/new-service-client.sh helpdesk events:producer
 bash scripts/new-service-client.sh email events:producer
+bash scripts/new-service-client.sh pager events:producer
+# Make the intake token of Grafana for the pager (see docs/compose.md).
+printf 'pgi_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\r\n')" > secrets/pager-grafana-token
+# On Linux: sudo chown 65532:0 secrets/pager-grafana-token && chmod 0440 secrets/pager-grafana-token
 # Make the master key of the email service and set EMAIL_SMTP_HOST (or select the SES provider) in .env (see docs/compose.md).
 openssl rand -base64 32 > secrets/email-master-key
-# On Linux: sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem secrets/email-master-key
+# On Linux: sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem secrets/email-master-key secrets/pager-client-key.pem
 # Where you cannot change the owner: chmod 0444 secrets/*-client-key.pem (see docs/compose.md).
 docker compose up -d
 docker compose ps
