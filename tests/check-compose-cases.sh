@@ -275,16 +275,16 @@ service_block() {
   awk -v name="$1" '$0 == "  " name ":" {on = 1; print; next} /^  [a-z]/ {on = 0} on {print}'
 }
 
-# Plan 018 U1: the events service has the image 0.3.1, the master key secret, and the pool size.
+# Plan 018 U1: the events service has the image 0.3.2, the master key secret, and the pool size.
 tmp="$(mktemp -d)"
 grep -vE '^(EVENTS_WEBHOOKS_ALLOW_[A-Z_]*|COMPOSE_PROFILES)=' "$repo_root/tests/smoke.env" > "$tmp/env"
 u1_out="$(webhook_config "$tmp/env" | service_block events)"
 u1_ok=1
-for text in 'constellation-events:0.3.1' 'source: events_secrets_master_key' 'EVENTS_DATABASE__MAX_CONNS: "18"' \
+for text in 'constellation-events:0.3.2' 'source: events_secrets_master_key' 'EVENTS_DATABASE__MAX_CONNS: "18"' \
   'EVENTS_SECRETS__MASTER_KEY_FILE: /run/secrets/events_secrets_master_key'; do
   printf '%s\n' "$u1_out" | grep -qF "$text" || { echo "FAIL: 018-U1: the events service has no $text"; u1_ok=0; }
 done
-[ "$u1_ok" -eq 1 ] && echo "ok: 018-U1: events image 0.3.1, master key secret, pool size" || failed=1
+[ "$u1_ok" -eq 1 ] && echo "ok: 018-U1: events image 0.3.2, master key secret, pool size" || failed=1
 
 # Plan 018 U2: a missing master key ID or a missing master key file stops docker compose config. The error names the variable.
 for var in EVENTS_SECRETS_MASTER_KEY_ID EVENTS_SECRETS_MASTER_KEY_FILE; do
