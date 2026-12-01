@@ -2536,46 +2536,26 @@ pager_alert_id() {
     http_body_of | jq -r --arg s "$2" '.items[] | select(.summary == $s) | .id' 2>/dev/null | head -n 1
 }
 
-# 021-S4: Grafana sends an alert to the pager. The test posts a firing alert to the Alertmanager of
-# Grafana. The root policy sends it to the contact point pager. The group wait is 30 seconds.
+# 021-S4: Grafana sends an alert to the pager. The test sends a test notification of a new webhook
+# receiver to the intake of the pager with the token of Grafana. Grafana 13 removed the old endpoints.
 test_pager_grafana_alert() {
-  local token summary start start_plain end id now later reply posted failures_text form path body gtoken test_body
+  local token summary end id gtoken test_body reply
   summary="Smoke alert $(openssl rand -hex 6)"
   token="$(client_token smoke_pager_responder pager "pager:alert:read pager:alert:manage")" || { echo "$token"; return 1; }
-  now="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
-  later="$(date -u -d '+10 minutes' +%Y-%m-%dT%H:%M:%S.000Z)"
-  start="[{\"labels\":{\"alertname\":\"SmokePager021\",\"severity\":\"warning\"},\"annotations\":{\"summary\":\"$summary\"},\"startsAt\":\"$now\",\"endsAt\":\"$later\"}]"
-  start_plain="[{\"labels\":{\"alertname\":\"SmokePager021\",\"severity\":\"warning\"},\"annotations\":{\"summary\":\"$summary\"}}]"
-  # Try the post forms of the Alertmanager API of Grafana. Use the first that gives 2xx.
-  posted=0
-  failures_text=""
-  for form in "v2 $start" "v2 $start_plain"; do
-    path="${form%% *}"
-    body="${form#* }"
-    reply="$(gcurl -sS -w ' HTTP %{http_code}' -u "admin:$(envval GRAFANA_ADMIN_PASSWORD)" -X POST -H 'Content-Type: application/json' -d "$body"       "http://localhost:3000/api/alertmanager/grafana/api/$path/alerts" 2>&1)"
-    case "$reply" in
-      *"HTTP 2"*) posted=1; break ;;
-      *) failures_text="$failures_text
-$path: $reply" ;;
-    esac
-  done
-  if [ "$posted" -ne 1 ]; then
-    # Fallback: the test notification of the contact point. It sends the alert to the intake
-    # of the pager with the token of Grafana, as the UI button "Test" does.
-    gtoken="$(cat "$key_dir/pager-grafana-token")"
-    test_body="{\"receivers\":[{\"name\":\"pager-smoke\",\"grafana_managed_receiver_configs\":[{\"uid\":\"pager-smoke\",\"name\":\"pager-smoke\",\"type\":\"webhook\",\"settings\":{\"url\":\"http://pager:8080/v1/intake/grafana\",\"httpMethod\":\"POST\",\"authorization_scheme\":\"Bearer\",\"authorization_credentials\":\"$gtoken\",\"maxAlerts\":\"100\"}}]}],\"alert\":{\"annotations\":{\"summary\":\"$summary\"},\"labels\":{\"alertname\":\"SmokePager021\",\"severity\":\"warning\"}}}"
-    reply="$(gcurl -sS -w ' HTTP %{http_code}' -u "admin:$(envval GRAFANA_ADMIN_PASSWORD)" -X POST -H 'Content-Type: application/json' -d "$test_body"       http://localhost:3000/api/alertmanager/grafana/config/api/v1/receivers/test 2>&1)"
-    case "$reply" in
-      *"HTTP 2"*) posted=1 ;;
-      *) failures_text="$failures_text
-test: ${reply//$gtoken/***}" ;;
-    esac
-  fi
-  if [ "$posted" -ne 1 ]; then
-    echo "the alert post to Grafana failed:$failures_text"
-    dc logs --tail 20 grafana
-    return 1
-  fi
+  # Grafana 13 removed the Alertmanager alert post and the old receiver test endpoints for this use.
+  # The test notification of a new receiver ("-" in the path) sends one alert to the intake of the
+  # pager with the token of Grafana, as the UI button "Test" does.
+  gtoken="$(cat "$key_dir/pager-grafana-token")"
+  test_body="{\"integration\":{\"type\":\"webhook\",\"version\":\"v1\",\"settings\":{\"url\":\"http://pager:8080/v1/intake/grafana\",\"httpMethod\":\"POST\",\"authorization_scheme\":\"Bearer\",\"authorization_credentials\":\"$gtoken\",\"maxAlerts\":\"100\"}},\"alert\":{\"labels\":{\"alertname\":\"SmokePager021\",\"severity\":\"warning\"},\"annotations\":{\"summary\":\"$summary\"}}}"
+  reply="$(gcurl -sS -w ' HTTP %{http_code}' -u "admin:$(envval GRAFANA_ADMIN_PASSWORD)" -X POST -H 'Content-Type: application/json' -d "$test_body"     http://localhost:3000/apis/notifications.alerting.grafana.app/v1beta1/namespaces/default/receivers/-/test 2>&1)"
+  case "$reply" in
+    *'"status":"success"'*) ;;
+    *)
+      echo "the test notification of Grafana failed: ${reply//$gtoken/***}"
+      dc logs --tail 20 grafana pager
+      return 1
+      ;;
+  esac
   end=$((SECONDS + 150))
   while :; do
     id="$(pager_alert_id "$token" "$summary")"
