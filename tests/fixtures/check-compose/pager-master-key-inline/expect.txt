@@ -1,0 +1,1 @@
+ERROR: example-secret: PAGER_SECRETS_MASTER_KEY

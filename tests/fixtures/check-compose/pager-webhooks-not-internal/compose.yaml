@@ -1,0 +1,17 @@
+services:
+  pager:
+    image: ghcr.io/techorionai/constellation-pager:0.2.0
+    environment:
+      PAGER_RETENTION__AUDIT_STREAM__PERIOD: 24h
+    networks:
+      - services
+      - pager-webhooks
+  webhook-receiver:
+    image: mendhak/http-https-echo@sha256:c4a81744e620ad3cfbffa97374c9c0e545bb3d132b07ebc7745cce6ddee745a1
+    networks:
+      - pager-webhooks
+
+networks:
+  services:
+  pager-webhooks:
+    driver: bridge

@@ -68,7 +68,7 @@ done < <(cd "$repo_root" && git ls-files -z '*.sh')
 email_config() {
   (cd "$repo_root" && \
     HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-    EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
+    EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k PAGER_SECRETS_MASTER_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
     docker compose --env-file "$1" config 2>&1)
 }
 
@@ -212,7 +212,7 @@ email_block() {
 email_ses_config() {
   (cd "$repo_root" && \
     HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-    EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
+    EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k PAGER_SECRETS_MASTER_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
     docker compose --env-file "$1" -f compose.yaml -f compose.ses.yaml config 2>&1)
 }
 if email_config "$tmp/env" | email_block | grep -q 'host_ip'; then
@@ -232,7 +232,7 @@ tmp="$(mktemp -d)"
 grep -v '^HELPDESK_PUBLIC_BASE_URL=' "$repo_root/tests/smoke.env" > "$tmp/env"
 helpdesk_output="$(cd "$repo_root" && \
   HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-  EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
+  EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k PAGER_SECRETS_MASTER_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
   docker compose --env-file "$tmp/env" config 2>&1)"
 helpdesk_code=$?
 if [ "$helpdesk_code" -ne 0 ] && printf '%s\n' "$helpdesk_output" | grep -qF 'HELPDESK_PUBLIC_BASE_URL'; then
@@ -250,7 +250,7 @@ tmp="$(mktemp -d)"
 grep -v '^POSTGRES_MAX_CONNECTIONS=' "$repo_root/tests/smoke.env" > "$tmp/env"
 if (cd "$repo_root" && CONSTELLATION_ENV_FILE="$tmp/env" \
   HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-  EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
+  EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k PAGER_SECRETS_MASTER_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
   docker compose --env-file "$tmp/env" config 2>&1) | grep -qF 'max_connections=350'; then
   echo "ok: default max_connections"
 else
@@ -267,7 +267,7 @@ webhook_config() {
   shift
   (cd "$repo_root" && \
     HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k AUDIT_CLIENT_KEY_FILE=./k \
-    EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
+    EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k PAGER_SECRETS_MASTER_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k EVENTS_SECRETS_MASTER_KEY_FILE=./k \
     docker compose --env-file "$envfile" "$@" config 2>&1)
 }
 # Print the lines of one service in the output of docker compose config.
@@ -291,7 +291,7 @@ for var in EVENTS_SECRETS_MASTER_KEY_ID EVENTS_SECRETS_MASTER_KEY_FILE; do
   grep -v "^${var}=" "$repo_root/tests/smoke.env" > "$tmp/env2"
   if [ "$var" = "EVENTS_SECRETS_MASTER_KEY_FILE" ]; then
     out="$(cd "$repo_root" && HELPDESK_CLIENT_KEY_FILE=./k IDENTITY_MASTER_KEY_FILE=./k EVENTS_CLIENT_KEY_FILE=./k \
-      AUDIT_CLIENT_KEY_FILE=./k EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
+      AUDIT_CLIENT_KEY_FILE=./k EMAIL_CLIENT_KEY_FILE=./k PAGER_CLIENT_KEY_FILE=./k PAGER_GRAFANA_TOKEN_FILE=./k PAGER_SECRETS_MASTER_KEY_FILE=./k EMAIL_SECRETS_MASTER_KEY_FILE=./k \
       docker compose --env-file "$tmp/env2" config 2>&1)"
   else
     out="$(webhook_config "$tmp/env2")"
@@ -349,6 +349,20 @@ if printf '%s\n' "$full_out" | awk '/^networks:/ {on = 1; next} /^[a-z]/ {on = 0
   fi
 else
   echo "FAIL: 018-U7: the network webhooks is not internal"
+  failed=1
+fi
+
+# Plan 022 D4: the network pager-webhooks is internal. Only pager and the receiver are members.
+if printf '%s\n' "$full_out" | awk '/^networks:/ {on = 1; next} /^[a-z]/ {on = 0} on' | awk '/^  pager-webhooks:/ {w = 1; next} /^  [a-z]/ {w = 0} w' | grep -qF 'internal: true'; then
+  pw_members="$(printf '%s\n' "$full_out" | awk '/^services:/ {on = 1; next} /^[a-z]/ {on = 0} on && /^  [a-z][a-z-]*:$/ {svc = $1} on && /^      pager-webhooks:/ {print svc}' | tr -d ':' | sort | tr '\n' ' ')"
+  if [ "$pw_members" = "pager webhook-receiver " ]; then
+    echo "ok: 022-D4: the network pager-webhooks is internal with only pager and webhook-receiver"
+  else
+    echo "FAIL: 022-D4: members of the network pager-webhooks: $pw_members"
+    failed=1
+  fi
+else
+  echo "FAIL: 022-D4: the network pager-webhooks is not internal"
   failed=1
 fi
 
