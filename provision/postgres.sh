@@ -89,6 +89,8 @@ SELECT format('CREATE DATABASE %I OWNER %I', :'name', :'name')
 WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'name') \gexec
 SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', :'name') \gexec
 SELECT format('GRANT CONNECT ON DATABASE %I TO %I', :'name', :'name') \gexec
+SELECT format('REVOKE TEMP ON DATABASE %I FROM PUBLIC', :'name') \gexec
+SELECT format('GRANT TEMP ON DATABASE %I TO %I', :'name', :'name') \gexec
 SQL
   echo "postgres: provisioned $svc"
 }

@@ -3026,7 +3026,8 @@ test_backup_role_read_only() {
   table="$(pg backup "$password" helpdesk -c "SELECT quote_ident(table_name) FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' LIMIT 1")" || return 1
   [ -n "$table" ] || { echo "the helpdesk database has no table"; return 1; }
   expect_refused "permission denied" pg backup "$password" helpdesk -c "INSERT INTO public.$table DEFAULT VALUES" || return 1
-  expect_refused "permission denied" pg backup "$password" helpdesk -c 'CREATE TABLE public.smoke_backup_t (id int)'
+  expect_refused "permission denied" pg backup "$password" helpdesk -c 'CREATE TABLE public.smoke_backup_t (id int)' || return 1
+  expect_refused "permission denied" pg backup "$password" helpdesk -c 'CREATE TEMP TABLE smoke_backup_tmp (id int)'
 }
 
 # 023-I3: the service backup is healthy within 60 seconds.
@@ -3039,7 +3040,7 @@ test_backup_healthy() {
 
 # 023-I4: one backup set. Each service database has an encrypted dump file with the age header.
 test_backup_create() {
-  local db header out
+  local db header out list
   out="$(dc exec -T backup /constellation-backup create --all 2>&1)" || { printf '%s\n' "$out" | tail -n 20; return 1; }
   for db in $(service_databases); do
     header="$(dc exec -T backup sh -c "head -c 21 /var/lib/constellation-backup/*/$db.dump.age" 2>&1 | tr -d '\r')"
@@ -3048,12 +3049,17 @@ test_backup_create() {
       return 1
     fi
   done
-  dc exec -T backup /constellation-backup list 2>&1 | grep -q 'complete' || { echo "list shows no complete set"; return 1; }
+  list="$(dc exec -T backup /constellation-backup list --json 2>&1 | tr -d '\r')" || { echo "list --json failed: $list"; return 1; }
+  for db in $(service_databases); do
+    printf '%s\n' "$list" | tr -d ' \n' | grep -Eq "\"(name|database)\":\"$db\"[^{}]*\"status\":\"ok\"|\"status\":\"ok\"[^{}]*\"(name|database)\":\"$db\"" \
+      || { echo "list --json has no ok entry for $db: $list"; return 1; }
+  done
 }
 
 # 023-I6: a restore with the services running and no --terminate-connections stops with exit code 5. The data stays.
 test_restore_busy() {
   local code out count
+  pg_admin helpdesk -c 'DROP TABLE IF EXISTS smoke_busy_marker' -c 'CREATE TABLE smoke_busy_marker (v text)' -c "INSERT INTO smoke_busy_marker VALUES ('busy')" >/dev/null || return 1
   out="$(dc_restore run --rm --no-deps -T backup-restore --all 2>&1)"
   code=$?
   if [ "$code" -ne 5 ]; then
@@ -3063,16 +3069,22 @@ test_restore_busy() {
   fi
   count="$(pg_admin postgres -c "SELECT count(*) FROM pg_database WHERE position('__restore' in datname) > 0")" || return 1
   [ "$count" = "0" ] || { echo "a __restore database stays: $count"; return 1; }
+  count="$(pg_admin helpdesk -c 'SELECT count(*) FROM smoke_busy_marker')" || return 1
+  [ "$count" = "1" ] || { echo "the data changed: the marker row count is $count"; return 1; }
+  pg_admin helpdesk -c 'DROP TABLE smoke_busy_marker' >/dev/null || return 1
 }
 
 # 023-I5: the restore procedure of docs/compose.md. A marker row is in the backup, then the row is deleted, the
 # services stop, the restore runs, and the marker is back.
 test_restore() {
   local out code count end
-  pg_admin helpdesk -c 'CREATE TABLE smoke_marker (v text)' -c "INSERT INTO smoke_marker VALUES ('before-backup')" >/dev/null || return 1
+  pg_admin helpdesk -c 'DROP TABLE IF EXISTS smoke_marker' -c 'CREATE TABLE smoke_marker (v text)' -c "INSERT INTO smoke_marker VALUES ('before-backup')" >/dev/null || return 1
   dc exec -T backup /constellation-backup create --all >/dev/null 2>&1 || { echo "the backup failed"; return 1; }
   pg_admin helpdesk -c 'DELETE FROM smoke_marker' >/dev/null || return 1
   dc stop backup identity events audit helpdesk email pager >/dev/null 2>&1 || return 1
+  out="$(dc_restore run --rm --no-deps -T --entrypoint sh backup-restore -c 'touch /var/lib/constellation-backup/smoke-write-test' 2>&1)" \
+    && { echo "the volume backup-data is not read-only in backup-restore"; return 1; }
+  printf '%s' "$out" | grep -qi 'read-only' || { echo "the write test failed for another reason: $out"; return 1; }
   out="$(dc_restore run --rm --no-deps -T backup-restore --all --terminate-connections --drop-previous 2>&1)"
   code=$?
   printf '%s\n' "$out" > "$key_dir/restore-output.txt"
@@ -3138,7 +3150,7 @@ test_backup_weak_password() {
 
 # 023-I9: keygen with the user of the host in a folder with mode 0700. config check with a cron that starts with *.
 test_backup_keygen() {
-  local dir host_dir out image
+  local dir host_dir out image code
   image="$(backup_image)"
   dir="$(mktemp -d)" || return 1
   chmod 0700 "$dir"
@@ -3146,16 +3158,21 @@ test_backup_keygen() {
   if command -v cygpath >/dev/null 2>&1; then
     host_dir="$(cygpath -m "$dir")"
   fi
-  out="$(docker run --rm --user "$(id -u)" -v "$host_dir:/out" "$image" keygen --out /out/test.agekey 2>&1)"
-  local code=$?
-  if [ "$code" -ne 0 ] || [ ! -f "$dir/test.agekey" ] || ! printf '%s\n' "$out" | grep -q 'age1'; then
+  out="$(docker run --rm --user "$(id -u)" -v "$host_dir:/out" "$image" keygen --out /out/test.agekey 2>/dev/null)"
+  code=$?
+  if [ "$code" -ne 0 ] || [ ! -f "$dir/test.agekey" ] || [[ "$out" != age1* ]]; then
     echo "keygen gave exit code $code: $out"
     rm -rf "$dir"
     return 1
   fi
   rm -rf "$dir"
-  dc run --rm --no-deps -T -e 'BACKUP_CRON=*/30 * * * *' backup config check 2>&1 | tail -n 20
-  [ "${PIPESTATUS[0]}" -eq 0 ]
+  out="$(dc run --rm --no-deps -T -e 'BACKUP_CRON=*/30 * * * *' backup config check 2>&1)"
+  code=$?
+  if [ "$code" -ne 0 ]; then
+    echo "config check gave exit code $code"
+    printf '%s\n' "$out" | tail -n 20
+    return 1
+  fi
 }
 
 # 023-I10: the service backup waits for the run that is active, so stop_grace_period is 31m.
