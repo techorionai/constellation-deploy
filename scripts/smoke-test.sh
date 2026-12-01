@@ -3016,7 +3016,7 @@ test_backup_role() {
     expect_exact t pg_admin postgres \
       -c "SELECT has_database_privilege('backup', '$db', 'CONNECT')" || { echo "no CONNECT on $db"; return 1; }
   done
-  expect_exact 3 pg_admin postgres -c "SELECT rolconnlimit FROM pg_roles WHERE rolname = 'backup'" || return 1
+  expect_exact 5 pg_admin postgres -c "SELECT rolconnlimit FROM pg_roles WHERE rolname = 'backup'" || return 1
 }
 
 # 023-I2: the role backup cannot change data and cannot make a table.

@@ -105,7 +105,7 @@ provision_backup() {
 \getenv services BACKUP_SERVICES
 SELECT 'CREATE ROLE backup LOGIN'
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'backup') \gexec
-SELECT format('ALTER ROLE backup LOGIN PASSWORD %L CONNECTION LIMIT 3', :'pw') \gexec
+SELECT format('ALTER ROLE backup LOGIN PASSWORD %L CONNECTION LIMIT 5', :'pw') \gexec
 GRANT pg_read_all_data TO backup;
 GRANT CONNECT ON DATABASE postgres TO backup;
 SELECT format('GRANT CONNECT ON DATABASE %I TO backup', name)
