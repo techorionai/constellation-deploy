@@ -7,11 +7,9 @@
 #
 # A role has the form <app>:<role>, for example events:producer.
 # The script makes an EC P-256 private key (PKCS #8 PEM, mode 0400) and the public JWK.
-# Without --rotate, it adds the client entry to the clients file. The file can be:
-#   - no file
-#   - a file with the line "clients: []"
-#   - a file with the line "clients:" and block list entries that start with "  - id: "
-# Each other form is refused and the script changes nothing.
+# Without --rotate, it adds the client entry to the clients file. The rules of the file are in
+# scripts/lib/clients-file.sh.
+# A form that the rules refuse is not changed.
 # With --rotate, the script makes a new key and prints the "keys" entry. It does not change
 # the clients file. The operator adds the printed entry.
 # The script does not read .env and does not use sudo.
@@ -22,13 +20,13 @@ export LC_ALL=C
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(dirname "$script_dir")"
+# shellcheck source=/dev/null
+source "$script_dir/lib/clients-file.sh"
 
 secrets_dir="./secrets"
 clients_file=""
 kid=""
 rotate=0
-cr=$'\r'
-bad_form="the clients file has a form that this script does not change. Add the entry by hand."
 
 die() {
   echo "ERROR: $*" >&2
@@ -80,34 +78,10 @@ else
 fi
 [ ! -e "$key_file" ] || die "the key file exists: $key_file"
 
-# Examine the clients file form. The variable form is none, empty, or block.
-form=none
-if [ "$rotate" -eq 0 ] && [ -e "$clients_file" ]; then
-  [ -f "$clients_file" ] || die "the clients path is not a file: $clients_file"
-  header=""
-  while IFS= read -r line || [ -n "$line" ]; do
-    line="${line%"$cr"}"
-    case "$line" in
-      '' | '#'* | [[:space:]]*'#'*) continue ;;
-    esac
-    if [ -z "$header" ]; then
-      header="$line"
-      case "$header" in
-        'clients: []') form=empty ;;
-        'clients:') form=block ;;
-        *) die "$bad_form" ;;
-      esac
-    elif [ "$form" = empty ]; then
-      die "$bad_form"
-    else
-      case "$line" in
-        ' '*) ;;
-        *) die "$bad_form" ;;
-      esac
-    fi
-  done < "$clients_file"
-  [ -n "$header" ] || die "the clients file has no clients line. Add the entry by hand."
-  if grep -Eq "^  - id: \"?$svc\"?[[:space:]]*\$" "$clients_file"; then
+# Examine the clients file form. The function sets the variable form to none, empty, or block.
+if [ "$rotate" -eq 0 ]; then
+  clients_file_examine "$clients_file"
+  if clients_file_has_id "$clients_file" "$svc"; then
     die "the clients file has the client $svc already. Use --rotate for a new key."
   fi
 fi
@@ -169,33 +143,7 @@ if [ "$rotate" -eq 0 ]; then
       - kid: $kid
         jwk: $jwk
     roles: [$roles_text]"
-  clients_dir="$(dirname "$clients_file")"
-  mkdir -p "$clients_dir"
-  tmp_clients="$(mktemp "$clients_dir/.clients.XXXXXX")"
-  case "$form" in
-    none)
-      printf 'clients:\n%s\n' "$entry" > "$tmp_clients"
-      ;;
-    empty)
-      while IFS= read -r line || [ -n "$line" ]; do
-        line="${line%"$cr"}"
-        if [ "$line" = 'clients: []' ]; then
-          printf 'clients:\n'
-        else
-          printf '%s\n' "$line"
-        fi
-      done < "$clients_file" > "$tmp_clients"
-      printf '%s\n' "$entry" >> "$tmp_clients"
-      ;;
-    block)
-      cp "$clients_file" "$tmp_clients"
-      if [ -s "$tmp_clients" ] && [ "$(tail -c 1 "$tmp_clients" | od -An -tx1 | tr -d ' ')" != "0a" ]; then
-        printf '\n' >> "$tmp_clients"
-      fi
-      printf '%s\n' "$entry" >> "$tmp_clients"
-      ;;
-  esac
-  chmod 0644 "$tmp_clients"
+  clients_file_prepare "$clients_file" "$entry"
 fi
 
 # Put the key file in place first. Then put the clients file in place. If the second step fails,
