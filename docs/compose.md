@@ -13,16 +13,17 @@
 1. Copy the example file: `cp .env.example .env`.
 2. Protect the file: `chmod 600 .env`.
 3. Replace each `change-me` value in `.env` with a new password. To make a password, run `openssl rand -base64 32`. The containers reject the placeholder `change-me` and each password with fewer than 12 characters, and they do not start. This includes `GRAFANA_SECRET_KEY`. Set `IDENTITY_DB_PASSWORD_URLENCODED` to the URL-encoded form of `IDENTITY_DB_PASSWORD`. A password from `openssl rand -base64 32` can have the characters `+`, `/`, and `=`, so encode it.
-4. Make the master key of identity (see "Identity"). Make the master key of the email service too (see "Email service"):
+4. Make the master key of identity (see "Identity"). Make the master key of the email service (see "Email service") and the master key of the pager (see "Pager service") too:
 
    ```sh
    install -d -m 0700 secrets
    chmod 0700 secrets
    openssl rand -base64 32 > secrets/identity-master-key
    openssl rand -base64 32 > secrets/email-master-key
+   openssl rand -base64 32 > secrets/pager-master-key
    ```
 
-   Then set the owner and the mode of the files (see "Master key" and "Email service").
+   Then set the owner and the mode of the files (see "Master key", "Email service", and "Pager service").
 
 5. Make the client keys of the events, audit, helpdesk, and email services and the clients file of identity (see "Service clients"). Run this step before `docker compose up -d`. Without the clients file, identity does not start, and Docker makes no directory at the missing path.
 
@@ -31,10 +32,10 @@
    bash scripts/new-service-client.sh audit
    bash scripts/new-service-client.sh helpdesk events:producer
    bash scripts/new-service-client.sh email events:producer
-   bash scripts/new-service-client.sh pager events:producer
+   bash scripts/new-service-client.sh pager events:producer email:sender
    ```
 
-   Then set the owner of the key as the script prints (`sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem secrets/pager-client-key.pem`). On Docker Desktop, use the fallback in "Service clients".
+   Then set the owner of the key as the script prints (`sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem secrets/pager-client-key.pem secrets/pager-master-key`). On Docker Desktop, use the fallback in "Service clients".
 
    Make the intake token of Grafana for the pager (see "Pager service"):
 
@@ -95,6 +96,10 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID` | none | Path of the master key file of the email service on the host, and the ID of the key. The ID is not a secret. |
 | `PAGER_DB_PASSWORD`, `PAGER_DB_PASSWORD_URLENCODED`, `PAGER_VALKEY_PASSWORD` | none | Database and Valkey passwords of the pager. The second value is the URL-encoded form of the first. |
 | `PAGER_CLIENT_KEY_FILE`, `PAGER_CLIENT_KEY_ID` | none | Path of the client key file of the pager on the host, and the ID of the key. The ID is not a secret. |
+| `PAGER_SECRETS_MASTER_KEY_FILE`, `PAGER_SECRETS_MASTER_KEY_ID` | none | Path of the master key file of the pager on the host, and the ID of the key. The ID is not a secret. See "Master key and channels". |
+| `PAGER_EMAIL_FROM` | `pager@example.com` | The sender address of the pager emails. An email admin must make a sender rule for it. See "Email channels". |
+| `PAGER_WEBHOOKS_ALLOW_PRIVATE_TARGETS`, `PAGER_WEBHOOKS_ALLOW_INSECURE_HTTP` | `false`, `false` | Let a webhook channel point to a private address or to an `http` URL. For a local install and for tests only. See "Webhook channels". |
+| `PAGER_WEBHOOKS_ALLOWED_CIDRS`, `PAGER_WEBHOOKS_TIMEOUT` | empty, `10s` | CIDR list of private prefixes that channels can reach, and the time limit of one send to a webhook. See "Webhook channels". |
 | `PAGER_GRAFANA_TOKEN_FILE` | none | Path of the file with the intake token of Grafana on the host. See "Pager service". |
 | `EMAIL_PROVIDER` | `smtp` | The provider of the email service: `smtp` or `ses`. See "Select the email provider". |
 | `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_TLS` | empty, `587`, `starttls` | Host, port, and TLS mode of the SMTP server. The TLS mode is `starttls`, `implicit`, or `none`. Only the provider `smtp` uses them. The host is necessary for this provider. |
@@ -135,12 +140,13 @@ Do not publish other ports. This includes the OTLP ports of the collector (4317 
 
 ## Networks
 
-The base has five networks.
+The base has six networks.
 
 - `services` has `postgres`, `valkey`, the two provisioning services, `otel-collector`, `identity`, `events`, `audit`, `helpdesk`, `email`, `pager`, `pager-import-grafana-source`, and each later platform service.
 - `alerts` is an internal network (`internal: true`). It has `grafana` and `pager` only. Grafana sends its alerts to the pager on this network. Grafana is not on `services`, so it cannot reach PostgreSQL or Valkey. The static check 12 enforces this.
 - `mail` has `email` and `mailpit` only. Mailpit has no login, so a platform service must not reach it.
 - `observability` has `otel-collector`, `prometheus`, `loki`, `tempo`, and `grafana`.
+- `pager-webhooks` is an internal network (`internal: true`). It has `pager` and `webhook-receiver` only. The smoke test sends the webhooks of the pager to the receiver on this network. The pager cannot reach the network `webhooks`, and the events service cannot reach `pager-webhooks`. The static check 13 enforces this.
 - `webhooks` is an internal network (`internal: true`). It has `events` and `webhook-receiver` only. The receiver is the test receiver of the smoke test (profile `webhook-receiver`). It has no published port and no access to the stores, to the admin ports, or to the other services.
 
 Only the collector is on both `services` and `observability`. A platform service cannot reach Loki, Tempo, or Prometheus, so it cannot read the telemetry of other services. The observability containers cannot reach PostgreSQL or Valkey.
@@ -570,12 +576,70 @@ See "Upgrade from v0.10.0 to v0.11.0". The smoke test makes the clients `smoke_e
 
 ## Pager service
 
-The pager receives alerts from Grafana and from services, groups them, and tracks the acknowledge and resolve steps. The image is `ghcr.io/techorionai/constellation-pager:0.1.0`. The service has no published port (the callers are in the Compose networks). To reach the API from the host, use a port forward.
+The pager receives alerts from Grafana and from services, groups them, and tracks the acknowledge and resolve steps. The image is `ghcr.io/techorionai/constellation-pager:0.2.0`. The service has no published port (the callers are in the Compose networks). To reach the API from the host, use a port forward.
 
-- Make the client key with `bash scripts/new-service-client.sh pager events:producer`. Set `PAGER_CLIENT_KEY_FILE` and `PAGER_CLIENT_KEY_ID` in `.env`. Make the clients of the callers with the roles `pager:reporter`, `pager:responder`, `pager:viewer`, or `pager:admin`. Restart identity after you change the clients file.
-- Set `PAGER_DB_PASSWORD`, `PAGER_DB_PASSWORD_URLENCODED`, and `PAGER_VALKEY_PASSWORD` in `.env`. Add `pager` to `CONSTELLATION_SERVICES`. The pool limit is 10 connections for the service. `POSTGRES_MAX_CONNECTIONS` is 350 for 6 services with the limit 50. Raise it when you add a service.
-- The secrets store of the pager needs a master key. It comes with techorionai/constellation-deploy#42. This release gives the pager no master key.
+- Make the client key with `bash scripts/new-service-client.sh pager events:producer email:sender`. The role `email:sender` lets the pager send email with its own token. Set `PAGER_CLIENT_KEY_FILE` and `PAGER_CLIENT_KEY_ID` in `.env`. Make the clients of the callers with the roles `pager:reporter`, `pager:responder`, `pager:viewer`, or `pager:admin`. Restart identity after you change the clients file.
+- Set `PAGER_DB_PASSWORD`, `PAGER_DB_PASSWORD_URLENCODED`, and `PAGER_VALKEY_PASSWORD` in `.env`. Add `pager` to `CONSTELLATION_SERVICES`. The pool limit is 14 connections for the service (see "Pool size"). `POSTGRES_MAX_CONNECTIONS` is 350 for 6 services with the limit 50. Raise it when you add a service.
+- The secrets store of the pager needs a master key (see "Master key and channels"). The pager does not start without it.
+- The pager sends email through the email service and sends webhooks to the receivers of the channels. See "Email channels" and "Webhook channels".
 - The pager sets the age limit of its audit stream with `AUDIT_STREAM_RETENTION` (see "Audit stream retention").
+
+### Master key and channels
+
+The pager keeps the URL and the signing secret of each webhook channel in its secrets store, wrapped with a master key. The key is the Compose file secret `pager_secrets_master_key`. It reads the file `PAGER_SECRETS_MASTER_KEY_FILE`. Set `PAGER_SECRETS_MASTER_KEY_ID` to the ID of the key. `docker compose config` stops with a message if one of them is not set. Make the key and set the mode like the master key of the events service:
+
+```sh
+openssl rand -base64 32 > secrets/pager-master-key
+sudo chown 65532:65532 secrets/pager-master-key && chmod 0400 secrets/pager-master-key
+```
+
+On Docker Desktop, use `chmod 0444` on the file and keep the mode `0700` on the folder `secrets/`. Keep a copy of the file in a safe place. A lost key makes all stored channel URLs and signing secrets unreadable. Never put the key in `.env` or in the repository. The container `pager-import-grafana-source` also mounts the secret, because it has the same environment as the pager.
+
+### Email channels
+
+The pager sends email through the email service at `http://email:8080`. `compose.yaml` sets `PAGER_EMAIL__URL` and `PAGER_EMAIL__ALLOW_INSECURE_HTTP`, as for the other internal clients. The pager does not start without `PAGER_EMAIL__URL` and `PAGER_EMAIL__FROM`. `PAGER_EMAIL__FROM` comes from `PAGER_EMAIL_FROM` in `.env`. The default is `pager@example.com`. The domain `example.com` cannot send real mail, so set your own address.
+
+The install makes no sender rule. A sender rule allows a real address, so an email admin makes it. Without the rule, each email send fails with `permanent_rejection` and the kind `sender_not_allowed`. Make the rule for the app `pager` and the domain of `PAGER_EMAIL_FROM` with a token of the email service that has the scope `email:sender:write`. The example uses the domain `example.com`:
+
+```sh
+curl -fsS -X POST http://<email host>:8080/v1/sender-rules \
+  -H "Authorization: Bearer $EMAIL_ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"app":"pager","kind":"domain","value":"example.com"}'
+```
+
+The email service has no published port in the default install. Use a port forward, or run the call from a container in the network `services`. The pager client also needs the role `email:sender` in `secrets/identity-clients.yaml`. Without it, each email send fails with the kind `denied`.
+
+### Webhook channels
+
+A webhook channel sends the alert changes to a receiver URL. The pager checks the URL when an admin makes or changes a channel, and again before each send. `compose.yaml` sets the address policy with these variables. The defaults are safe for production:
+
+| Variable in `.env` | Default | Meaning |
+| ------------------ | ------- | ------- |
+| `PAGER_WEBHOOKS_ALLOW_PRIVATE_TARGETS` | `false` | `true` lets a channel point to a private address. A channel can then reach the services on the network. Use it for a local install only. |
+| `PAGER_WEBHOOKS_ALLOW_INSECURE_HTTP` | `false` | `true` lets a channel have an `http` URL. Use it for a local install and for tests only. |
+| `PAGER_WEBHOOKS_ALLOWED_CIDRS` | empty | CIDR list of private prefixes that channels can reach. A metadata address is never allowed. |
+| `PAGER_WEBHOOKS_TIMEOUT` | `10s` | The time limit of one send. From 1 s to 60 s. |
+
+No setting allows a metadata address. Keep the defaults in production. The webhook URL of Slack, Teams, and Discord has a token in its path. The pager keeps it in the secrets store, and no response and no log has it.
+
+To set up the channels, use a token that has the scopes `pager:channel:write` and `pager:channel:read` (the role `pager:admin`). Make the client with `bash scripts/new-service-client.sh <name> pager:admin`. The audience of the token is `pager`. The example makes a channel for each kind:
+
+```sh
+# Email channel
+curl -fsS -X POST http://<pager host>:8080/v1/notification-channels -H "Authorization: Bearer $PAGER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"oncall-email","kind":"email","addresses":["oncall@example.com"],"minSeverity":"warning"}'
+# Slack channel
+curl -fsS -X POST http://<pager host>:8080/v1/notification-channels -H "Authorization: Bearer $PAGER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"oncall-slack","kind":"webhook","format":"slack","url":"https://hooks.slack.com/services/<token>"}'
+```
+
+The create of a `generic` channel gives the signing secret one time. Keep it in the receiver at once. Then call `POST /v1/notification-channels/{id}/test` to send a test notification. The result is in the log of the channel (`GET /v1/notification-channels/{id}/notifications`). A channel can be a different kind of receiver, so read the pager docs `outputs.md` for the formats and the results.
+
+### Pool size
+
+`PAGER_DATABASE__MAX_CONNS` is 14. The value is 10 (the image default) plus 4 (the default of `PAGER_WORKER__CONCURRENCY`). The pager needs 10 plus the concurrency or more. A change of `PAGER_WORKER__CONCURRENCY` needs a change of this value in `compose.yaml`. If the pool is too small, the pager can stop. 14 is less than `SERVICE_DB_CONNECTION_LIMIT` (50), so `POSTGRES_MAX_CONNECTIONS` does not change. The other new settings (`PAGER_EMAIL__FROM_NAME`, `PAGER_EMAIL__TIMEOUT`, `PAGER_WORKER__MAX_AGE`, and `PAGER_RETENTION__TEST_NOTIFICATIONS__PERIOD`) use the image defaults.
 
 ### Intake token of Grafana
 
@@ -602,6 +666,8 @@ The provisioned root policy replaces a root policy that a user made in the Grafa
 ### Smoke test
 
 The smoke test makes the clients `smoke_pager_reporter` (role `pager:reporter`) and `smoke_pager_responder` (role `pager:responder`). It posts a firing alert to the Alertmanager of Grafana and waits until the alert is in the pager. Then it checks the service intake, the acknowledge and resolve steps with their audit entries, the event types, the refusal of a wrong intake token, the network isolation of Grafana, and the logs (checks 021-S1 to 021-S10).
+
+The smoke test also makes the client `smoke_pager_admin` (role `pager:admin`). It makes the sender rule of the app `pager` with the client `smoke_email_admin`. Then it makes an email channel, a `generic` webhook channel, and a Slack webhook channel. The receiver is the container `webhook-receiver` on the network `pager-webhooks`, with one path for each channel. `tests/smoke.env` allows private targets and `http` for the pager. A critical alert gives one email in Mailpit and one signed request on the receiver. The test checks the HMAC, the notification log, the resolve, the channel test, the network, the logs, and the refusal of a URL with user info (checks 022-S1 to 022-S9).
 
 ## Audit stream retention
 
@@ -787,9 +853,9 @@ bash tests/new-service-client-cases.sh  # Tests of scripts/new-service-client.sh
 bash scripts/smoke-test.sh           # Live containers. Takes some minutes.
 ```
 
-Check 3 reads the published ports of `compose.yaml` alone and of `compose.yaml` with `compose.ses.yaml`. Check 10 stops an AWS credential variable in `compose.yaml`, `compose.ses.yaml`, and `.env.example`. Check 11 runs `docker compose config` for the provider `smtp` with no SES variable, and for the provider `ses` with no SMTP variable. Check 12 makes sure that the network `alerts` has `grafana` and `pager` only, and that Grafana is not on the network `services`.
+Check 3 reads the published ports of `compose.yaml` alone and of `compose.yaml` with `compose.ses.yaml`. Check 10 stops an AWS credential variable in `compose.yaml`, `compose.ses.yaml`, and `.env.example`. Check 11 runs `docker compose config` for the provider `smtp` with no SES variable, and for the provider `ses` with no SMTP variable. Check 12 makes sure that the network `alerts` has `grafana` and `pager` only, and that Grafana is not on the network `services`. Check 13 makes sure that the network `pager-webhooks` is `internal: true` and has `pager` and `webhook-receiver` only.
 
-Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the 17 exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, `AUDIT_CLIENT_KEY_ID`, `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID`, `EVENTS_SECRETS_MASTER_KEY_FILE`, `EVENTS_SECRETS_MASTER_KEY_ID`, `PAGER_CLIENT_KEY_FILE`, `PAGER_CLIENT_KEY_ID`, and `PAGER_GRAFANA_TOKEN_FILE` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
+Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the 19 exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, `AUDIT_CLIENT_KEY_ID`, `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID`, `EVENTS_SECRETS_MASTER_KEY_FILE`, `EVENTS_SECRETS_MASTER_KEY_ID`, `PAGER_CLIENT_KEY_FILE`, `PAGER_CLIENT_KEY_ID`, `PAGER_GRAFANA_TOKEN_FILE`, `PAGER_SECRETS_MASTER_KEY_FILE`, and `PAGER_SECRETS_MASTER_KEY_ID` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
 
 The smoke test also checks the revocation of a personal API token. It makes a user and a token in the identity database. The client `smoke_identity_admin` has the role `identity:admin` and revokes the token. The test checks that the helpdesk and the email service refuse the token within 5 s of the revoke, and that the user `email` has no consumer group command on `events.stream:identity`. The key of the client stays on the host.
 
@@ -861,6 +927,25 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.14.x to v0.15.0
+
+The release `v0.15.0` changes the pager image from `0.1.0` to `0.2.0`. The new image sends the alert changes by email and by webhook. It needs a master key, the email client settings, and the role `email:sender`. `PAGER_DATABASE__MAX_CONNS` changes from 10 to 14. The release adds the network `pager-webhooks`. Do these steps in this order:
+
+1. Make the master key file `secrets/pager-master-key` (see "Master key and channels"): `openssl rand -base64 32 > secrets/pager-master-key`. Set the owner and the mode (`sudo chown 65532:65532 secrets/pager-master-key && chmod 0400 secrets/pager-master-key`, or `chmod 0444` on Docker Desktop). Keep a copy.
+2. Add `PAGER_SECRETS_MASTER_KEY_FILE` and `PAGER_SECRETS_MASTER_KEY_ID` from `.env.example` to `.env`. Without them, `docker compose config` stops with a message. Optional: set `PAGER_EMAIL_FROM` to your sender address. The default is `pager@example.com`.
+3. Add `email:sender` to the `roles` of the entry `pager` in `secrets/identity-clients.yaml`. Do not run `scripts/new-service-client.sh` for the existing client, because the script stops if the client exists.
+4. Get the files of the release `v0.15.0`. Restart identity so that it reads the new role: `docker compose up -d identity`. Identity reads the clients file only at the start.
+5. Run `docker compose pull` and `docker compose up -d`. The pager runs its migration `0003`. It adds tables and 2 columns of `alert_activities`.
+6. Make the sender rule of the app `pager` for the domain of `PAGER_EMAIL_FROM` with a token of the email service (see "Email channels"). Without the rule, each email send fails with `permanent_rejection`.
+7. Make the notification channels with a token of the role `pager:admin` (see "Webhook channels").
+
+### Roll back to v0.14.x
+
+1. Get the files of the release `v0.14.x`. Run `docker compose up -d`.
+2. The new tables and the 2 new columns of `alert_activities` stay (the migration only adds objects). The migrate package reports the database as ahead of the image and applies no migration, so the image `0.1.0` starts. Read the release notes of the pager `v0.2.0` for the new activity kinds.
+3. The old image sends no notification. The channels stay stored and idle.
+4. Keep the master key file and the role `email:sender` for a later upgrade. Without the key, the stored channel URLs and signing secrets are unreadable.
 
 ## Upgrade from v0.13.1 to v0.14.0
 
