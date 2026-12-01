@@ -1,0 +1,5 @@
+services:
+  pager:
+    image: ghcr.io/techorionai/constellation-pager:0.1.0
+    environment:
+      PAGER_CLIENT__ID: pager

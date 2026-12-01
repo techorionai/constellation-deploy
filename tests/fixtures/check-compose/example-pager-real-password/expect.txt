@@ -1,0 +1,1 @@
+ERROR: example-secret: PAGER_DB_PASSWORD
