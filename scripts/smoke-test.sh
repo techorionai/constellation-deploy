@@ -526,11 +526,14 @@ make_keys() {
   # The pager has one client for its events. The smoke clients smoke_pager_reporter (role reporter) and
   # smoke_pager_responder (role responder) call it.
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
-    pager events:producer >/dev/null || return 1
+    pager events:producer email:sender >/dev/null || return 1
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
     smoke_pager_reporter pager:reporter >/dev/null || return 1
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
     smoke_pager_responder pager:responder events:reader >/dev/null || return 1
+  # The smoke client smoke_pager_admin manages the notification channels (role pager:admin).
+  bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
+    smoke_pager_admin pager:admin >/dev/null || return 1
   # The intake token of Grafana for the pager. Grafana (UID 472) and the pager (UID 65532) read it, so the file
   # has the mode 0444, as the key files.
   printf 'pgi_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\r\n')" > "$key_dir/pager-grafana-token" || return 1
@@ -541,6 +544,8 @@ make_keys() {
     smoke_webhooks events:webhook_admin >/dev/null || return 1
   openssl rand -base64 32 > "$key_dir/events-master-key" || return 1
   chmod 0444 "$key_dir/events-master-key"
+  openssl rand -base64 32 > "$key_dir/pager-master-key" || return 1
+  chmod 0444 "$key_dir/pager-master-key"
   openssl rand -base64 32 > "$key_dir/email-master-key" || return 1
   chmod 0444 "$key_dir/email-master-key"
   chmod 0444 "$key_dir/email-client-key.pem"
@@ -561,10 +566,11 @@ make_keys() {
   EVENTS_SECRETS_MASTER_KEY_FILE="$host_dir/events-master-key"
   PAGER_CLIENT_KEY_FILE="$host_dir/pager-client-key.pem"
   PAGER_GRAFANA_TOKEN_FILE="$host_dir/pager-grafana-token"
+  PAGER_SECRETS_MASTER_KEY_FILE="$host_dir/pager-master-key"
   IDENTITY_CLIENTS_PATH="$host_dir/identity-clients.yaml"
   export IDENTITY_MASTER_KEY_FILE EVENTS_CLIENT_KEY_FILE AUDIT_CLIENT_KEY_FILE HELPDESK_CLIENT_KEY_FILE IDENTITY_CLIENTS_PATH
   export EMAIL_CLIENT_KEY_FILE EMAIL_SECRETS_MASTER_KEY_FILE EVENTS_SECRETS_MASTER_KEY_FILE
-  export PAGER_CLIENT_KEY_FILE PAGER_GRAFANA_TOKEN_FILE
+  export PAGER_CLIENT_KEY_FILE PAGER_GRAFANA_TOKEN_FILE PAGER_SECRETS_MASTER_KEY_FILE
 }
 
 # Read a URL from the container postgres. It is in the network "services", like a business service.
@@ -2691,6 +2697,266 @@ test_pager_no_secret_in_logs() {
   done
 }
 
+# Notification channels of the pager (plan 022, test IDs 022-S1 to 022-S9). The pager sends email
+# through the email service to Mailpit, and webhooks to the receiver on the internal network
+# "pager-webhooks". The checks never print a create response, because it can have the signing secret.
+# Each channel has its own receiver path, so the checks do not count the requests of the events checks.
+# The pager checks run after the events webhook checks, because both send to the same receiver.
+
+# The requests of the receiver for one path, as JSON lines. Argument: the path.
+receiver_requests_path() {
+  dc logs --no-log-prefix webhook-receiver 2>&1 | tr -d '\r' | grep '^{' |
+    jq -c --arg p "$1" 'select(.path == $p)' 2>/dev/null
+}
+
+# A token of the client smoke_pager_admin with the channel scopes and the scope to read alerts.
+pager_admin_token() {
+  client_token smoke_pager_admin pager "pager:channel:write pager:channel:read pager:alert:read"
+}
+
+# The number of Mailpit messages with a summary in the subject and the sender address of the pager.
+# Argument: the summary.
+mailpit_pager_count() {
+  mailpit_get /api/v1/messages | jq --arg s "$1" --arg f "$(pager_from)" \
+    '[.messages[]? | select((.Subject | contains($s)) and .From.Address == $f)] | length' 2>/dev/null
+}
+
+# The sender address of the pager. The smoke env file does not set it, so the default of compose.yaml applies.
+pager_from() {
+  local from
+  from="$(envval PAGER_EMAIL_FROM)"
+  printf '%s' "${from:-pager@example.com}"
+}
+
+# The ID of the alert with a summary. Arguments: token, summary.
+pager_alert_id_any() {
+  net_http pager 8080 GET "/v1/alerts?pageSize=200" "$1" application/json |
+    http_body_of | jq -r --arg s "$2" '.items[]? | select(.summary == $s) | .id' 2>/dev/null | head -n 1
+}
+
+# 022-S1: the pager is healthy with the image 0.2.0 and the email URL. The import container exited with 0.
+test_pager_outputs_healthy() {
+  local image code
+  poll 120 pager_healthy || { echo "pager is not healthy in 120 seconds"; dc logs --tail 30 pager; return 1; }
+  image="$(dc ps --format '{{.Service}} {{.Image}}' | awk '$1 == "pager" { print $2 }')"
+  case "$image" in
+    *constellation-pager:0.2.0) ;;
+    *) echo "the pager image is $image, not 0.2.0"; return 1 ;;
+  esac
+  code="$(dc ps -a --format '{{.Service}} {{.State}} {{.ExitCode}}' | awk '$1 == "pager-import-grafana-source" { print $NF }')"
+  [ "$code" = "0" ] || { echo "pager-import-grafana-source did not exit with code 0: $code"; return 1; }
+  dc exec -T pager env 2>/dev/null | grep -qx 'PAGER_EMAIL__URL=http://email:8080' ||
+    { echo "the pager has no PAGER_EMAIL__URL with the value http://email:8080"; return 1; }
+}
+
+# 022-S2: the email admin makes the sender rule of the app pager. The pager admin makes an email channel, a generic
+# webhook channel, and a Slack webhook channel. No response has the URL. The generic response has a signing secret.
+test_pager_channels_create() {
+  local etoken ptoken out status domain body name
+  require_jq || return 1
+  etoken="$(client_token smoke_email_admin email "email:sender:write")" || { echo "$etoken"; return 1; }
+  domain="$(pager_from)"
+  domain="${domain#*@}"
+  out="$(net_http email 8080 POST /v1/sender-rules "$etoken" application/json \
+    "{\"app\":\"pager\",\"kind\":\"domain\",\"value\":\"$domain\"}")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "201" ] || { echo "POST /v1/sender-rules gave status $status"; return 1; }
+  ptoken="$(pager_admin_token)" || { echo "$ptoken"; return 1; }
+  for name in email generic slack; do
+    case "$name" in
+      email) body='{"name":"smoke-email","kind":"email","addresses":["oncall@smoke.example"],"minSeverity":"info"}' ;;
+      generic) body='{"name":"smoke-generic","kind":"webhook","format":"generic","url":"http://webhook-receiver:8080/pager/generic","minSeverity":"info"}' ;;
+      slack) body='{"name":"smoke-slack","kind":"webhook","format":"slack","url":"http://webhook-receiver:8080/pager/slack","minSeverity":"info"}' ;;
+    esac
+    out="$(net_http pager 8080 POST /v1/notification-channels "$ptoken" application/json "$body")"
+    status="$(printf '%s\n' "$out" | http_status_of)"
+    [ "$status" = "201" ] || { echo "the create of the $name channel gave status $status"; return 1; }
+    if printf '%s' "$out" | grep -qF '/pager/'; then
+      echo "the response of the $name channel has the receiver URL path"
+      return 1
+    fi
+    printf '%s\n' "$(printf '%s\n' "$out" | http_body_of | jq -r '(.channel.id // .id)')" >"$key_dir/pager-channel-$name-id"
+    if [ "$name" = "generic" ]; then
+      printf '%s\n' "$out" | http_body_of | jq -r '.signingSecret // empty' >"$key_dir/pager-channel-secret"
+      case "$(cat "$key_dir/pager-channel-secret")" in
+        whsec_*) ;;
+        *) echo "the response of the generic channel has no signing secret"; return 1 ;;
+      esac
+    fi
+  done
+}
+
+# 022-S3: the reporter triggers a critical alert. Mailpit gets one email from the sender address within 60 seconds.
+# The receiver gets one request on /pager/generic with the Standard Webhooks headers and a valid HMAC.
+test_pager_notify_triggered() {
+  local token summary out status end line wid wts wsig secret key_hex expected id
+  require_jq || return 1
+  token="$(client_token smoke_pager_reporter pager "pager:alert:create")" || { echo "$token"; return 1; }
+  summary="Smoke outputs $(openssl rand -hex 6)"
+  out="$(net_http pager 8080 POST /v1/alerts "$token" application/json \
+    "{\"action\":\"trigger\",\"dedupKey\":\"smoke-out-$(openssl rand -hex 6)\",\"severity\":\"critical\",\"summary\":\"$summary\"}")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "201" ] || { echo "the trigger gave status $status"; return 1; }
+  printf '%s\n' "$summary" >"$key_dir/pager-outputs-summary"
+  end=$((SECONDS + 60))
+  until [ "$(mailpit_pager_count "$summary")" = "1" ]; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "Mailpit has no email from the pager for the alert in 60 seconds"
+      dc logs --tail 20 pager email
+      return 1
+    fi
+    sleep 3
+  done
+  line=""
+  until [ -n "$line" ]; do
+    line="$(receiver_requests_path /pager/generic | head -n 1)"
+    [ -n "$line" ] && break
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "no request on /pager/generic in 60 seconds"
+      dc logs --tail 20 pager
+      return 1
+    fi
+    sleep 3
+  done
+  [ "$(receiver_requests_path /pager/generic | wc -l | tr -d ' ')" = "1" ] || { echo "/pager/generic has more than one request"; return 1; }
+  wid="$(printf '%s' "$line" | jq -r '.headers["webhook-id"]')"
+  wts="$(printf '%s' "$line" | jq -r '.headers["webhook-timestamp"]')"
+  wsig="$(printf '%s' "$line" | jq -r '.headers["webhook-signature"]')"
+  { [ -n "$wid" ] && [ "$wid" != "null" ] && [ -n "$wts" ] && [ "$wts" != "null" ] && [ -n "$wsig" ] && [ "$wsig" != "null" ]; } ||
+    { echo "the request has no Standard Webhooks headers"; return 1; }
+  secret="$(cat "$key_dir/pager-channel-secret")"
+  key_hex="$(printf '%s' "${secret#whsec_}" | openssl base64 -d -A | od -An -tx1 | tr -d ' \n')"
+  expected="$({ printf '%s.%s.' "$wid" "$wts"; printf '%s' "$line" | jq -j .body; } |
+    openssl dgst -sha256 -mac HMAC -macopt "hexkey:$key_hex" -binary | openssl base64 -A)"
+  if ! printf '%s\n' "$wsig" | tr ' ' '\n' | grep -qxF "v1,$expected"; then
+    echo "the signature of the request does not match the HMAC of the secret"
+    return 1
+  fi
+  token="$(pager_admin_token)" || { echo "$token"; return 1; }
+  id="$(pager_alert_id_any "$token" "$summary")"
+  [ -n "$id" ] || { echo "the alert is not in the list"; return 1; }
+  printf '%s\n' "$id" >"$key_dir/pager-outputs-alert-id"
+}
+
+# The number of notifications of an alert with the status sent. Arguments: token, alert ID.
+pager_sent_count() {
+  net_http pager 8080 GET "/v1/alerts/$2/notifications" "$1" application/json |
+    http_body_of | jq '[.items[]? | select(.status == "sent")] | length' 2>/dev/null
+}
+
+# 022-S4: the notification log of the alert has 3 rows with the status sent.
+test_pager_notification_log() {
+  local token id end count
+  require_jq || return 1
+  id="$(cat "$key_dir/pager-outputs-alert-id" 2>/dev/null)"
+  [ -n "$id" ] || { echo "022-S3 made no alert"; return 1; }
+  token="$(pager_admin_token)" || { echo "$token"; return 1; }
+  end=$((SECONDS + 60))
+  while :; do
+    count="$(pager_sent_count "$token" "$id")"
+    [ "$count" = "3" ] && break
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "the notification log has $count rows with the status sent, not 3"
+      return 1
+    fi
+    sleep 3
+  done
+}
+
+# 022-S5: the responder resolves the alert. Mailpit gets one more email and /pager/generic gets one more request.
+test_pager_notify_resolved() {
+  local token summary id out status end
+  require_jq || return 1
+  id="$(cat "$key_dir/pager-outputs-alert-id" 2>/dev/null)"
+  summary="$(cat "$key_dir/pager-outputs-summary" 2>/dev/null)"
+  { [ -n "$id" ] && [ -n "$summary" ]; } || { echo "022-S3 made no alert"; return 1; }
+  token="$(client_token smoke_pager_responder pager "pager:alert:read pager:alert:manage")" || { echo "$token"; return 1; }
+  out="$(net_http pager 8080 POST "/v1/alerts/$id/resolve" "$token" application/json "")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "200" ] || { echo "the resolve gave status $status"; return 1; }
+  end=$((SECONDS + 60))
+  until [ "$(mailpit_pager_count "$summary")" = "2" ] &&
+    [ "$(receiver_requests_path /pager/generic | wc -l | tr -d ' ')" = "2" ]; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "after the resolve, Mailpit has $(mailpit_pager_count "$summary") emails and /pager/generic has $(receiver_requests_path /pager/generic | wc -l | tr -d ' ') requests, not 2 and 2"
+      dc logs --tail 20 pager
+      return 1
+    fi
+    sleep 3
+  done
+}
+
+# 022-S6: the channel test of the Slack channel gives 202. The receiver gets a body with the test text.
+test_pager_channel_test() {
+  local token id out status end
+  require_jq || return 1
+  id="$(cat "$key_dir/pager-channel-slack-id" 2>/dev/null)"
+  [ -n "$id" ] || { echo "022-S2 made no Slack channel"; return 1; }
+  token="$(pager_admin_token)" || { echo "$token"; return 1; }
+  out="$(net_http pager 8080 POST "/v1/notification-channels/$id/test" "$token" application/json "")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "202" ] || { echo "the channel test gave status $status"; return 1; }
+  end=$((SECONDS + 60))
+  until receiver_requests_path /pager/slack |
+    jq -e 'select((.body | tostring) | contains("Test notification from Constellation Pager"))' >/dev/null 2>&1; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "no Slack request with the test text in 60 seconds"
+      dc logs --tail 20 pager
+      return 1
+    fi
+    sleep 3
+  done
+}
+
+# 022-S7: the network pager-webhooks is internal. Only the pager and the receiver are on it.
+test_pager_webhooks_network() {
+  local internal members
+  internal="$(docker network inspect "${project}_pager-webhooks" --format '{{.Internal}}' | tr -d '\r')" ||
+    { echo "docker network inspect failed"; return 1; }
+  [ "$internal" = "true" ] || { echo "the network pager-webhooks is not internal"; return 1; }
+  members="$(dc ps --format '{{.Service}} {{.Networks}}' | tr -d '\r' |
+    awk -v n="${project}_pager-webhooks" '{ split($2, a, ","); for (i in a) if (a[i] == n) print $1 }' | sort | tr '\n' ' ')"
+  [ "$members" = "pager webhook-receiver " ] || { echo "the members of pager-webhooks are: $members"; return 1; }
+}
+
+# 022-S8: the logs of the pager have no master key, no receiver URL path, no address, and no signing secret.
+test_pager_outputs_no_secret_in_logs() {
+  local logs key secret
+  logs="$(dc logs pager 2>&1)" || return 1
+  key="$(tr -d '\r\n' < "$key_dir/pager-master-key")"
+  if printf '%s' "$logs" | grep -qF -- "$key"; then
+    echo "the pager log has the master key"
+    return 1
+  fi
+  secret="$(cat "$key_dir/pager-channel-secret" 2>/dev/null)"
+  if [ -n "$secret" ] && printf '%s' "$logs" | grep -qF -- "$secret"; then
+    echo "the pager log has the signing secret"
+    return 1
+  fi
+  if printf '%s' "$logs" | grep -qF -e '/pager/generic' -e '/pager/slack' -e 'oncall@smoke.example'; then
+    echo "the pager log has a receiver URL path or an address"
+    return 1
+  fi
+  if printf '%s' "$logs" | grep -qF 'whsec_'; then
+    echo "the pager log has a signing secret"
+    return 1
+  fi
+}
+
+# 022-S9: a webhook URL with user info is refused with 422 invalid_webhook_url. The settings of the smoke install
+# allow private targets and HTTP, but the URL check still refuses a bad URL.
+test_pager_channel_bad_url() {
+  local token out status
+  require_jq || return 1
+  token="$(pager_admin_token)" || { echo "$token"; return 1; }
+  out="$(net_http pager 8080 POST /v1/notification-channels "$token" application/json \
+    '{"name":"smoke-bad","kind":"webhook","format":"generic","url":"http://user:pw@webhook-receiver:8080/pager/x"}')"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "422" ] || { echo "the create gave status $status"; return 1; }
+  printf '%s' "$out" | grep -qF 'invalid_webhook_url' || { echo "the answer has no invalid_webhook_url"; return 1; }
+  printf '%s' "$out" | grep -qF '/url' || { echo "the answer has no field /url"; return 1; }
+}
+
 make_keys || { echo "FAIL: the keys of identity, events, audit, helpdesk, email, and pager"; exit 1; }
 
 # Remove a project of an earlier run.
@@ -2836,6 +3102,16 @@ run_check "018-I5: endpoint create entry in the audit database" test_webhook_aud
 run_check "018-I6: a read scope cannot create an endpoint, denied entry" test_webhook_denied
 run_check "018-I7: a metadata address is refused" test_webhook_metadata_refused
 run_check "018-I4: no signing secret and no master key in the logs" test_webhook_no_secret_in_logs
+
+run_check "022-S1: pager 0.2.0 is healthy with the email URL, import container exited with 0" test_pager_outputs_healthy
+run_check "022-S2: sender rule and 3 channels, no URL in the responses, signing secret" test_pager_channels_create
+run_check "022-S3: a critical alert gives an email and a signed generic webhook" test_pager_notify_triggered
+run_check "022-S4: the notification log has 3 rows with the status sent" test_pager_notification_log
+run_check "022-S5: a resolve gives one more email and one more webhook" test_pager_notify_resolved
+run_check "022-S6: the channel test of the Slack channel" test_pager_channel_test
+run_check "022-S7: the network pager-webhooks is internal with 2 members" test_pager_webhooks_network
+run_check "022-S8: no master key, URL path, address, or signing secret in the pager log" test_pager_outputs_no_secret_in_logs
+run_check "022-S9: a webhook URL with user info is refused" test_pager_channel_bad_url
 
 run_check "019-S2: the event catalog has identity.api_token.revoked" test_api_token_event_type
 run_check "019-S5: Valkey ACL of the revocation listener" test_api_token_listener_acl
