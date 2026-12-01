@@ -1,0 +1,39 @@
+# Override file for the restore job. It adds the service backup-restore. Use it only for a restore:
+# docker compose -f compose.yaml -f compose.backup-restore.yaml run --rm backup-restore --all --terminate-connections
+# (see "Restore" in docs/compose.md). The arguments after the service name go to the command restore.
+# The restore needs the admin role of PostgreSQL, so the service is not in compose.yaml.
+# The identity file is a Compose secret. It keeps the owner and the mode of the host file.
+# On Linux, run "sudo chown 65532:65532 <file>" and "chmod 0400 <file>" first. Delete the file after the restore.
+# Do not put the identity in a plain variable, because docker inspect and docker compose config show a plain variable.
+# For a restore from the S3 target, add compose.backup-s3.yaml and compose.backup-restore-s3.yaml.
+services:
+  backup-restore:
+    # The same hardening as the x-hardened anchor of compose.yaml. An anchor does not work across files.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    image: ghcr.io/techorionai/constellation-backup:0.2.0
+    restart: "no"
+    read_only: true
+    entrypoint: ["/constellation-backup", "restore", "--identity-file", "/run/secrets/backup_age_identity"]
+    environment:
+      BACKUP_DB_USER: ${POSTGRES_USER:-postgres}
+      BACKUP_DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the env file}
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:?Set BACKUP_AGE_RECIPIENT in the env file}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    volumes:
+      - ./config/backup.yaml:/etc/constellation-backup/config.yaml:ro
+      # The restore only reads the target.
+      - backup-data:/var/lib/constellation-backup:ro
+    secrets:
+      - backup_age_identity
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - services
+
+secrets:
+  backup_age_identity:
+    file: ${BACKUP_AGE_IDENTITY_FILE:?Set BACKUP_AGE_IDENTITY_FILE in the env file}

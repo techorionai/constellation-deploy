@@ -1,0 +1,18 @@
+# Override file for a restore from the S3 target. It changes only the service backup-restore.
+# Use it with the 3 other files. The secrets of the S3 keys are in compose.backup-s3.yaml:
+# docker compose -f compose.yaml -f compose.backup-s3.yaml -f compose.backup-restore.yaml \
+#   -f compose.backup-restore-s3.yaml run --rm backup-restore --all --terminate-connections
+# (see "Restore from S3" in docs/compose.md).
+services:
+  backup-restore:
+    environment:
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:?Set BACKUP_S3_BUCKET in the env file}
+      BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-us-east-1}
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_USE_PATH_STYLE: ${BACKUP_S3_USE_PATH_STYLE:-false}
+    volumes:
+      - ./config/backup-s3.yaml:/etc/constellation-backup/config.yaml:ro
+    secrets:
+      - backup_s3_access_key_id
+      - backup_s3_secret_access_key

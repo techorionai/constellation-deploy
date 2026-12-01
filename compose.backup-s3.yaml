@@ -1,0 +1,26 @@
+# Override file for an S3-compatible backup target. It changes only the service backup.
+# Use it to keep the backup sets in a bucket in place of the volume backup-data:
+# docker compose -f compose.yaml -f compose.backup-s3.yaml up -d
+# (see "Backup to S3" in docs/compose.md). The backup sets are encrypted with the age key of BACKUP_AGE_RECIPIENT.
+# The access key is in two Compose secret files. It is not in a plain variable. A file keeps its owner and mode.
+# On Linux, run "sudo chown 65532:65532 <file>" and "chmod 0400 <file>" for each key file.
+# For a restore from the bucket, also use compose.backup-restore.yaml and compose.backup-restore-s3.yaml.
+services:
+  backup:
+    environment:
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:?Set BACKUP_S3_BUCKET in the env file}
+      BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-us-east-1}
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_USE_PATH_STYLE: ${BACKUP_S3_USE_PATH_STYLE:-false}
+    volumes:
+      - ./config/backup-s3.yaml:/etc/constellation-backup/config.yaml:ro
+    secrets:
+      - backup_s3_access_key_id
+      - backup_s3_secret_access_key
+
+secrets:
+  backup_s3_access_key_id:
+    file: ${BACKUP_S3_ACCESS_KEY_ID_FILE:?Set BACKUP_S3_ACCESS_KEY_ID_FILE in the env file}
+  backup_s3_secret_access_key:
+    file: ${BACKUP_S3_SECRET_ACCESS_KEY_FILE:?Set BACKUP_S3_SECRET_ACCESS_KEY_FILE in the env file}
