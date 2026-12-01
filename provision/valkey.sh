@@ -17,7 +17,7 @@ set -eu
 check_name() {
   case "$1" in
     '' | [!a-z]* | *[!a-z0-9_]*) return 1 ;;
-    default | public | postgres | template0 | template1 | pg_*) return 1 ;;
+    default | public | postgres | template0 | template1 | backup | pg_*) return 1 ;;
   esac
   [ "${#1}" -le 32 ]
 }
