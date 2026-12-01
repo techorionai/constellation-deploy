@@ -12,7 +12,7 @@
 
 1. Copy the example file: `cp .env.example .env`.
 2. Protect the file: `chmod 600 .env`.
-3. Replace each `change-me` value in `.env` with a new password. To make a password, run `openssl rand -base64 32`. The containers reject the placeholder `change-me` and each password with fewer than 12 characters, and they do not start. This includes `GRAFANA_SECRET_KEY`. Set `IDENTITY_DB_PASSWORD_URLENCODED` to the URL-encoded form of `IDENTITY_DB_PASSWORD`. A password from `openssl rand -base64 32` can have the characters `+`, `/`, and `=`, so encode it.
+3. Replace each `change-me` value in `.env` with a new password. To make a password, run `openssl rand -base64 32`. The containers reject the placeholder `change-me` and each password with fewer than 12 characters, and they do not start. This includes `GRAFANA_SECRET_KEY`. Set `IDENTITY_DB_PASSWORD_URLENCODED` to the URL-encoded form of `IDENTITY_DB_PASSWORD`. A password from `openssl rand -base64 32` can have the characters `+`, `/`, and `=`, so encode it. Set `BACKUP_AGE_RECIPIENT` to the public key of an age key pair (see "Backup and restore"). The service `backup` does not start with the value `change-me`.
 4. Make the master key of identity (see "Identity"). Make the master key of the email service (see "Email service") and the master key of the pager (see "Pager service") too:
 
    ```sh
@@ -48,7 +48,7 @@
    Also set `EMAIL_SMTP_HOST` in `.env` to the host of your SMTP server, or select the SES provider (see "Select the email provider"). The value `change-me` makes each send fail (see "Email service"). For a local test, use Mailpit (see "Mailpit").
 
 6. Start the base: `docker compose up -d`.
-7. Examine the states: `docker compose ps`. The services `postgres`, `valkey`, `prometheus`, `grafana`, `identity`, `events`, `audit`, `helpdesk`, `email`, and `pager` show `healthy`. With the profile `mailpit`, the service `mailpit` also shows `healthy`. The collector, Loki, and Tempo show `running`, because their images have no shell for a health check. The services `provision-postgres`, `provision-valkey`, and `pager-import-grafana-source` show `exited (0)`.
+7. Examine the states: `docker compose ps`. The services `postgres`, `valkey`, `prometheus`, `grafana`, `identity`, `events`, `audit`, `helpdesk`, `email`, `pager`, and `backup` show `healthy`. With the profile `mailpit`, the service `mailpit` also shows `healthy`. The collector, Loki, and Tempo show `running`, because their images have no shell for a health check. The services `provision-postgres`, `provision-valkey`, and `pager-import-grafana-source` show `exited (0)`.
 8. Open Grafana at `http://127.0.0.1:3000`. Log in with `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD`.
 
 Use `docker compose up -d` and not `docker compose up -d --wait` for the base. Compose 5 returns an error for `--wait` when a one-shot service exits and no other service depends on it. A service block that depends on both provisioning services (see "Add a service") works with `--wait`.
@@ -723,11 +723,11 @@ Backup: keep a copy of the folder `secrets/`. It has the master key of identity,
 
 ## Provisioning
 
-`CONSTELLATION_SERVICES` has the service names, for example `identity,audit`. A name matches `^[a-z][a-z0-9_]{0,31}$`. The names `default`, `public`, `postgres`, `template0`, `template1`, and each name that starts with `pg_` are reserved. For each name `<svc>`, `.env` has `<SVC>_DB_PASSWORD` and `<SVC>_VALKEY_PASSWORD` (upper case).
+`CONSTELLATION_SERVICES` has the service names, for example `identity,audit`. A name matches `^[a-z][a-z0-9_]{0,31}$`. The names `default`, `public`, `postgres`, `template0`, `template1`, `backup`, and each name that starts with `pg_` are reserved. For each name `<svc>`, `.env` has `<SVC>_DB_PASSWORD` and `<SVC>_VALKEY_PASSWORD` (upper case).
 
 Two one-shot services make the objects. They are idempotent. A second run gives the same result.
 
-- `provision-postgres` makes the role `<svc>` and the database `<svc>` with the role as owner. It removes the `CONNECT` permission of `PUBLIC` and gives it to the role. A service cannot connect to the database of another service. The script also removes `CONNECT` and `TEMP` of `PUBLIC` on the databases `postgres` and `template1`, and it sets `CONNECTION LIMIT` of each role to `SERVICE_DB_CONNECTION_LIMIT`.
+- `provision-postgres` makes the role `<svc>` and the database `<svc>` with the role as owner. It removes the `CONNECT` permission of `PUBLIC` and gives it to the role. A service cannot connect to the database of another service. The script also removes `CONNECT` and `TEMP` of `PUBLIC` on the databases `postgres` and `template1`, and it sets `CONNECTION LIMIT` of each role to `SERVICE_DB_CONNECTION_LIMIT`. It also makes the read-only role `backup` for the backup job (see "Backup and restore"). It checks `BACKUP_DB_PASSWORD` like the other passwords, before it changes anything.
 - `provision-valkey` makes the ACL user `<svc>`. The user can use the keys `<svc>:*` and the commands `+@all -@admin -@dangerous -@scripting -function -scan -randomkey -dbsize -memory`. A service in `VALKEY_SCRIPTING_SERVICES` also gets `+eval +evalsha` (see "Email service"). Valkey does not filter `SCAN`, `RANDOMKEY`, `DBSIZE`, and `MEMORY` by key pattern, so they would show the key names of other services. A script (`EVAL`) can block Valkey for all services, so only the services in `VALKEY_SCRIPTING_SERVICES` can run one. The risk is accepted for the email service: a script of the email user that loops for ever makes Valkey answer `BUSY` to all users after 5 seconds, and the user `email` cannot stop it. To recover, run `SCRIPT KILL` with the admin user. If the script wrote a key, `SCRIPT KILL` gives `UNKILLABLE`. Then run `SHUTDOWN NOSAVE` with the admin user and start Valkey again. Valkey loses the writes after the last save. An attacker needs the Valkey password of the email service or code execution in its container. Each user also has the selectors for the event streams (see "Event stream ACL") and one selector for the audit streams (see "Audit stream ACL"). The reader user has two more. The script registers each service in the set `audit.apps` (see "Audit stream ACL"). The script saves the users to the ACL file in the `valkey-data` volume, so they stay after a restart. The ACL file has the SHA-256 hash of each password, not the password. When you delete a name from `CONSTELLATION_SERVICES`, `provision-valkey` deletes it from `audit.apps`. The ACL user of the name stays.
 
 The scripts do not print passwords, and they do not put passwords on a command line. The scripts reject the placeholder `change-me`, a password with fewer than 12 characters, and a Valkey password with white space, before they change anything. Services connect to PostgreSQL directly. Do not put a pooler in transaction mode between them, because it breaks the advisory locks of the migrations.
@@ -838,6 +838,108 @@ PostgreSQL, Valkey, and Grafana read the admin password at the first start of an
 
 To change the password of a service, change the two values in `.env` and run both provisioning services again (see "Add a service", step 5). Then restart the service.
 
+## Backup and restore
+
+The service `backup` runs the backup CLI of `constellation-backup` (image `ghcr.io/techorionai/constellation-backup:0.2.0`) with the command `schedule`. Docker Compose has no cron, so the CLI starts the runs. Each run makes an encrypted backup of all service databases and keeps the newest `BACKUP_KEEP` complete sets in the volume `backup-data`. The config file is `config/backup.yaml`. It has `discover: true`, so a new service is in the backup with no change.
+
+The role `backup` does the backup. `provision-postgres` makes it with the membership in `pg_read_all_data`, the connection limit 5, and `CONNECT` on the database `postgres` and on each service database. The script removes `TEMP` of `PUBLIC` on each service database, so the role cannot make temporary tables. The role can read data. It cannot change data or make objects. The membership in `pg_read_all_data` also lets the role read the password hashes in `pg_authid`, so a person who gets `BACKUP_DB_PASSWORD` can try to crack the hashes of the admin role and of the service roles offline. Use long random passwords for the admin role and for each service role, and keep `.env` and the output of `docker inspect` private. Its password is `BACKUP_DB_PASSWORD`. The script checks the password like the other passwords, before it changes anything. The name `backup` is reserved, so it is not a service name.
+
+Valkey is not in the backup. All durable business data is in PostgreSQL.
+
+| Variable | Default | Use |
+| -------- | ------- | --- |
+| `BACKUP_DB_PASSWORD` | `change-me` | The password of the role `backup`. Required. |
+| `BACKUP_AGE_RECIPIENT` | `change-me` | The public key for the encryption. Required. The service does not start with `change-me`. |
+| `BACKUP_KEEP` | `7` | The number of complete sets to keep. |
+| `BACKUP_CRON` | `0 2 * * *` | The time of the run, as a cron expression with 5 fields in UTC. |
+
+Keep `BACKUP_CRON` out of the upgrade times. A backup during an upgrade waits on migration locks. The config file has the cron value in quotes. A value that starts with `*`, for example `*/15 * * * *`, is valid.
+
+### Make the key pair
+
+The backups have password hashes and wrapped secrets. They are encrypted with `age`. The host keeps only the public key (the recipient). A thief of the host cannot read a backup that he copies to another place.
+
+1. Make the key pair in a folder of your own. The image runs as the user `65532`, so `--user "$(id -u)"` makes the identity file belong to you:
+
+   ```sh
+   install -d -m 0700 backup-keys
+   docker run --rm --user "$(id -u)" -v "$PWD/backup-keys:/out" \
+     ghcr.io/techorionai/constellation-backup:0.2.0 keygen --out /out/backup.agekey
+   ```
+
+2. Copy the recipient (`age1...`) that the command prints to `BACKUP_AGE_RECIPIENT` in `.env`.
+3. Move the identity file `backup.agekey` away from the host. Keep 2 copies offline. A lost identity file makes all backups useless. For a second key pair, add its recipient to the list `recipients` in `config/backup.yaml` and in `config/backup-s3.yaml`.
+4. Test a restore with the identity file before you trust the backups.
+
+### Run and examine
+
+`docker compose up -d` starts the service. It is `healthy` after the config check at the start. To make a backup now:
+
+```sh
+docker compose exec backup /constellation-backup create --all
+docker compose exec backup /constellation-backup list
+```
+
+### Rule for the stop time
+
+`schedule` waits for an active run after `SIGTERM`, up to `schedule.stopTimeout` (`30m` in the config files). Docker Compose sends `SIGKILL` after `stop_grace_period`, and the default is 10 seconds. The service `backup` has `stop_grace_period: 31m`. The value of `stop_grace_period` must be equal to or longer than `schedule.stopTimeout`. Check 15 enforces this rule.
+
+### Copy of the volume
+
+The volume `backup-data` is on the same host as PostgreSQL. A loss of the host loses the backups. Use the S3 target (see "Backup to S3"), or copy the volume to another place:
+
+```sh
+docker run --rm -v constellation_backup-data:/data:ro -v "$PWD:/out" alpine tar -C /data -czf /out/backup-data.tar.gz .
+```
+
+The sets are encrypted, so the copy is safe to store.
+
+### Backup to S3
+
+The override file `compose.backup-s3.yaml` keeps the sets in an S3-compatible bucket. It changes only the service `backup`. It mounts `config/backup-s3.yaml` in place of `config/backup.yaml`.
+
+1. Set these values in `.env` (see `.env.example`): `BACKUP_S3_BUCKET`, `BACKUP_S3_PREFIX`, `BACKUP_S3_REGION`, `BACKUP_S3_ENDPOINT`, and `BACKUP_S3_USE_PATH_STYLE`. For MinIO and other stores that need path-style addresses, set `BACKUP_S3_USE_PATH_STYLE=true`.
+2. Put the access key ID and the secret access key in 2 files. Set their paths in `BACKUP_S3_ACCESS_KEY_ID_FILE` and `BACKUP_S3_SECRET_ACCESS_KEY_FILE`. The files are Compose secrets. They keep the owner and the mode of the host file. On Linux, run `sudo chown 65532:65532 <file>` and `chmod 0400 <file>` for each file. On Docker Desktop, run `chmod 0444 <file>` in a folder with the mode `0700`. Do not put the key in a variable, and do not use the variables `AWS_*` in a Compose file (check 10).
+3. Start the service: `docker compose -f compose.yaml -f compose.backup-s3.yaml up -d`.
+
+The S3 target needs encryption. The role of the key needs `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject`, and `s3:ListBucket`. Use object versioning or Object Lock on the bucket.
+
+### Restore
+
+A restore needs the admin role of PostgreSQL. The override file `compose.backup-restore.yaml` adds the one-shot service `backup-restore`. It is not in `compose.yaml`, so the identity file and the admin role stay out of the normal install. It mounts the volume `backup-data` read-only. It has the environment `BACKUP_DB_USER`, `BACKUP_DB_PASSWORD` (the admin password), `BACKUP_AGE_RECIPIENT`, and `OTEL_EXPORTER_OTLP_ENDPOINT`. It has no password of a service and no Valkey password.
+
+The identity file is the Compose secret `backup_age_identity`. Set `BACKUP_AGE_IDENTITY_FILE` in `.env` or in the shell. A Compose file secret keeps the owner and the mode of the host file. `keygen` makes the file with the owner of the operator and the mode `0600`, so the user `65532` cannot read it. On Linux, run `sudo chown 65532:65532 <file>` and `chmod 0400 <file>`. On Docker Desktop, run `chmod 0444 <file>` in a folder with the mode `0700`.
+
+The procedure has 6 steps. Restore all databases from one set. A restore of one database can break the links between services, for example the audit entries and the events of other services. Valkey is not in the backup, so the event streams and the consumer groups in Valkey can refer to events that are not in the restored databases. Restore one database only if you know this effect.
+
+0. Copy the identity file to the host. Set its owner and mode as above.
+1. Stop `backup` and each service that uses PostgreSQL: `docker compose stop backup identity events audit helpdesk email pager`. Add each service of your own that uses a database.
+2. Run the restore from one set. The arguments after the service name go to the command `restore`:
+
+   ```sh
+   docker compose -f compose.yaml -f compose.backup-restore.yaml run --rm backup-restore --all --terminate-connections
+   ```
+
+   The default set is the newest complete set. Use `--set <id>` to select another set. The CLI restores into the copies `<db>__restore` first. If a copy fails, it changes no current database. Then it renames each current database to `<db>__pre_<set id>`, and the copy to `<db>`. The exit code 5 means that a session uses a database. Use `--terminate-connections` to end the sessions. The option `--drop-previous` deletes the `__pre_` copies after all swaps. Use it only for a restore with no manual check.
+3. Start the services: `docker compose up -d`. A service runs its migrations at the start. The image version of each service must be the same as or newer than at the backup time.
+4. Examine the health: `docker compose ps`.
+5. Examine the data. Then drop the `__pre_` copies with `psql`, if you did not use `--drop-previous`. Delete the identity file from the host.
+
+### Restore from S3
+
+A restore from the S3 target uses 4 files. `compose.backup-s3.yaml` has the secrets of the S3 keys. `compose.backup-restore-s3.yaml` mounts `config/backup-s3.yaml` in the service `backup-restore` and adds the key secrets and the `BACKUP_S3_*` values:
+
+```sh
+docker compose -f compose.yaml -f compose.backup-s3.yaml -f compose.backup-restore.yaml \
+  -f compose.backup-restore-s3.yaml run --rm backup-restore --all --terminate-connections
+```
+
+Without `compose.backup-restore-s3.yaml`, a restore reads the local volume.
+
+### Restore to a new host
+
+Make a new install with the same service names and run `provision-postgres`. Then restore as above. An old set gives an older schema when the images are older. The services run their migrations at the next start.
+
 ## Telemetry
 
 Services send traces, metrics, and logs with OTLP to the collector. The collector sends metrics to Prometheus, logs to Loki, and traces to Tempo. Services push metrics. Prometheus does not scrape. Grafana has the three data sources, with links between logs and traces. No container sends usage data.
@@ -853,9 +955,11 @@ bash tests/new-service-client-cases.sh  # Tests of scripts/new-service-client.sh
 bash scripts/smoke-test.sh           # Live containers. Takes some minutes.
 ```
 
-Check 3 reads the published ports of `compose.yaml` alone and of `compose.yaml` with `compose.ses.yaml`. Check 10 stops an AWS credential variable in `compose.yaml`, `compose.ses.yaml`, and `.env.example`. Check 11 runs `docker compose config` for the provider `smtp` with no SES variable, and for the provider `ses` with no SMTP variable. Check 12 makes sure that the network `alerts` has `grafana` and `pager` only, and that Grafana is not on the network `services`. Check 13 makes sure that the network `pager-webhooks` is `internal: true` and has `pager` and `webhook-receiver` only.
+Check 3 reads the published ports of `compose.yaml` alone and of `compose.yaml` with `compose.ses.yaml`. Check 10 stops an AWS credential variable in each `compose*.yaml` file, in `.env.example`, and in `config/backup-s3.yaml`. Check 11 runs `docker compose config` for the provider `smtp` with no SES variable, and for the provider `ses` with no SMTP variable. Check 12 makes sure that the network `alerts` has `grafana` and `pager` only, and that Grafana is not on the network `services`. Check 13 makes sure that the network `pager-webhooks` is `internal: true` and has `pager` and `webhook-receiver` only.
 
-Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the 19 exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, `AUDIT_CLIENT_KEY_ID`, `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID`, `EVENTS_SECRETS_MASTER_KEY_FILE`, `EVENTS_SECRETS_MASTER_KEY_ID`, `PAGER_CLIENT_KEY_FILE`, `PAGER_CLIENT_KEY_ID`, `PAGER_GRAFANA_TOKEN_FILE`, `PAGER_SECRETS_MASTER_KEY_FILE`, and `PAGER_SECRETS_MASTER_KEY_ID` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
+Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the 21 exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, `AUDIT_CLIENT_KEY_ID`, `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID`, `EVENTS_SECRETS_MASTER_KEY_FILE`, `EVENTS_SECRETS_MASTER_KEY_ID`, `PAGER_CLIENT_KEY_FILE`, `PAGER_CLIENT_KEY_ID`, `PAGER_GRAFANA_TOKEN_FILE`, `PAGER_SECRETS_MASTER_KEY_FILE`, `PAGER_SECRETS_MASTER_KEY_ID`, `BACKUP_S3_ACCESS_KEY_ID_FILE`, and `BACKUP_S3_SECRET_ACCESS_KEY_FILE` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
+
+Check 6 also rejects the name `backup` in both provisioning scripts. Check 15 runs the backup job checks: the services `backup` and `backup-restore` use the same image tag, `config/backup.yaml` and `config/backup-s3.yaml` have `discover: true`, `stop_grace_period` of `backup` is equal to or longer than `schedule.stopTimeout` of each config file, `docker compose config` works for the 4 combinations of the override files, and `compose.backup-restore-s3.yaml` mounts `config/backup-s3.yaml` in `backup-restore`. The smoke test makes an age key pair, makes a backup, deletes a marker row, stops the services, restores all databases, and starts the services again. It runs these checks last, because the restore replaces the data of all databases.
 
 The smoke test also checks the revocation of a personal API token. It makes a user and a token in the identity database. The client `smoke_identity_admin` has the role `identity:admin` and revokes the token. The test checks that the helpdesk and the email service refuse the token within 5 s of the revoke, and that the user `email` has no consumer group command on `events.stream:identity`. The key of the client stays on the host.
 
@@ -927,6 +1031,21 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.15.x to v0.16.0
+
+The release `v0.16.0` adds the service `backup`, the role `backup`, the volume `backup-data`, and the override files `compose.backup-restore.yaml`, `compose.backup-s3.yaml`, and `compose.backup-restore-s3.yaml`. The service `backup` needs the image `ghcr.io/techorionai/constellation-backup:0.2.0`. If a service in `CONSTELLATION_SERVICES` has the name `backup`, rename it first, because the name is now reserved.
+
+1. Make the age key pair and keep the identity file away from the host (see "Make the key pair").
+2. Add `BACKUP_DB_PASSWORD` and `BACKUP_AGE_RECIPIENT` from `.env.example` to `.env`. Set `BACKUP_DB_PASSWORD` to a new password with 12 or more characters. Set `BACKUP_AGE_RECIPIENT` to the public key. Without them, `docker compose config` stops with a message. `BACKUP_KEEP` and `BACKUP_CRON` are optional.
+3. Get the files of the release `v0.16.0`. Run `docker compose up -d provision-postgres`. It makes the role `backup`.
+4. Run `docker compose up -d`. The service `backup` starts and shows `healthy`.
+5. Make a first backup and test a restore on a test host (see "Run and examine" and "Restore").
+
+### Roll back to v0.15.x
+
+1. Get the files of the release `v0.15.x`. Run `docker compose up -d --remove-orphans`. This deletes the service `backup`.
+2. The role `backup` and the volume `backup-data` stay. Delete them by hand if you do not need them.
 
 ## Upgrade from v0.14.x to v0.15.0
 

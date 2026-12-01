@@ -1,0 +1,3 @@
+discover: false
+schedule:
+  stopTimeout: 30m

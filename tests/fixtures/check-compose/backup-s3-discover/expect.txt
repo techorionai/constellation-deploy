@@ -1,0 +1,1 @@
+ERROR: backup-discover: config/backup-s3.yaml does not have discover: true

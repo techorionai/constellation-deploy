@@ -1,0 +1,4 @@
+services:
+  backup-restore:
+    volumes:
+      - ./config/backup-s3.yaml:/etc/constellation-backup/config.yaml:ro

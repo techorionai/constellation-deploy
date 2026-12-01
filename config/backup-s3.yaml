@@ -1,0 +1,30 @@
+# Config of the backup CLI with an S3-compatible target. The override files compose.backup-s3.yaml
+# and compose.backup-restore-s3.yaml mount it in place of config/backup.yaml.
+# See "Backup to S3" in docs/compose.md. The two key files are Compose secrets. The file has no secret value.
+# The CLI replaces ${NAME} and ${NAME:-default} with the value of the environment variable of
+# the container before it reads the YAML.
+server:
+  host: postgres
+  port: 5432
+  user: ${BACKUP_DB_USER:-backup}
+  passwordEnv: BACKUP_DB_PASSWORD
+# A new service has its backup with no change here.
+discover: true
+target:
+  type: s3
+  bucket: "${BACKUP_S3_BUCKET}"
+  prefix: "${BACKUP_S3_PREFIX:-}"
+  region: "${BACKUP_S3_REGION:-us-east-1}"
+  endpoint: "${BACKUP_S3_ENDPOINT:-}"
+  usePathStyle: ${BACKUP_S3_USE_PATH_STYLE:-false}
+  accessKeyIdFile: /run/secrets/backup_s3_access_key_id
+  secretAccessKeyFile: /run/secrets/backup_s3_secret_access_key
+retention:
+  keep: ${BACKUP_KEEP:-7}
+encryption:
+  recipients: ["${BACKUP_AGE_RECIPIENT}"]
+# The time zone is UTC. Keep the quotes: a value that starts with * is not valid plain YAML.
+# The stop_grace_period of the service backup must be equal to or longer than stopTimeout.
+schedule:
+  cron: "${BACKUP_CRON:-0 2 * * *}"
+  stopTimeout: 30m

@@ -686,6 +686,42 @@ services:
     networks:
       - services
 
+  # The scheduled backup job (see "Backup and restore" in docs/compose.md). The command schedule
+  # makes an encrypted backup of all service databases at BACKUP_CRON (UTC). The role backup can
+  # only read data. The volume backup-data keeps BACKUP_KEEP complete sets. The CLI replaces the
+  # ${...} forms in config/backup.yaml from the environment of this container. So Compose passes
+  # each variable that the file uses. The container has no env_file. The stop_grace_period must be
+  # equal to or longer than schedule.stopTimeout of the config file, or a stop kills a running backup.
+  backup:
+    <<: *hardened
+    image: ghcr.io/techorionai/constellation-backup:0.2.0
+    restart: unless-stopped
+    read_only: true
+    command: ["schedule"]
+    stop_grace_period: 31m
+    environment:
+      BACKUP_DB_PASSWORD: ${BACKUP_DB_PASSWORD:?Set BACKUP_DB_PASSWORD in the env file}
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:?Set BACKUP_AGE_RECIPIENT in the env file}
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      BACKUP_CRON: "${BACKUP_CRON:-0 2 * * *}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    volumes:
+      - ./config/backup.yaml:/etc/constellation-backup/config.yaml:ro
+      - backup-data:/var/lib/constellation-backup
+    healthcheck:
+      test: ["CMD", "/constellation-backup", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    depends_on:
+      provision-postgres:
+        condition: service_completed_successfully
+      otel-collector:
+        condition: service_started
+    networks:
+      - services
+
   # The SMTP test server for a local install and for the smoke test. It starts only with the
   # profile "mailpit". The SMTP port 1025 stays unpublished. The UI and the API have no login,
   # so keep MAILPIT_BIND on 127.0.0.1.
@@ -781,3 +817,4 @@ volumes:
   loki-data:
   tempo-data:
   grafana-data:
+  backup-data:

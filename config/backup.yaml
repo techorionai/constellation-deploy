@@ -1,0 +1,23 @@
+# Config of the backup CLI (constellation-backup). See "Backup and restore" in docs/compose.md.
+# The CLI replaces ${NAME} and ${NAME:-default} with the value of the environment variable of
+# the container before it reads the YAML. It does not replace them in passwordFile and passwordEnv.
+# The password stays in the environment variable BACKUP_DB_PASSWORD.
+server:
+  host: postgres
+  port: 5432
+  user: ${BACKUP_DB_USER:-backup}
+  passwordEnv: BACKUP_DB_PASSWORD
+# A new service has its backup with no change here.
+discover: true
+target:
+  type: local
+  path: /var/lib/constellation-backup
+retention:
+  keep: ${BACKUP_KEEP:-7}
+encryption:
+  recipients: ["${BACKUP_AGE_RECIPIENT}"]
+# The time zone is UTC. Keep the quotes: a value that starts with * is not valid plain YAML.
+# The stop_grace_period of the service backup must be equal to or longer than stopTimeout.
+schedule:
+  cron: "${BACKUP_CRON:-0 2 * * *}"
+  stopTimeout: 30m

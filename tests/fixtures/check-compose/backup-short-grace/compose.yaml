@@ -1,0 +1,4 @@
+services:
+  backup:
+    image: ghcr.io/techorionai/constellation-backup:0.2.0
+    stop_grace_period: 10s

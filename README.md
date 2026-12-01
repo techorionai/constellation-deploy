@@ -4,7 +4,7 @@ Deployment files of the Constellation platform.
 
 ## Compose base
 
-`compose.yaml` runs PostgreSQL, Valkey, and the Grafana LGTM stack (OpenTelemetry Collector, Prometheus, Loki, Tempo, and Grafana) on one host. A provisioning step makes one PostgreSQL database and role, and one Valkey ACL user, for each platform service. The first platform services are `identity`, the identity provider, `events`, the events service, `audit`, the audit service, `helpdesk`, the helpdesk service, `email`, the email service, and `pager`, the pager service. The profile `mailpit` adds an SMTP test server.
+`compose.yaml` runs PostgreSQL, Valkey, and the Grafana LGTM stack (OpenTelemetry Collector, Prometheus, Loki, Tempo, and Grafana) on one host. A provisioning step makes one PostgreSQL database and role, and one Valkey ACL user, for each platform service. The first platform services are `identity`, the identity provider, `events`, the events service, `audit`, the audit service, `helpdesk`, the helpdesk service, `email`, the email service, and `pager`, the pager service. The service `backup` runs a scheduled, encrypted backup of all service databases. Override files add the restore job and an S3 target (see `docs/compose.md`). The profile `mailpit` adds an SMTP test server.
 
 ```sh
 cp .env.example .env
