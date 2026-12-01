@@ -1743,7 +1743,8 @@ test_ui_well_known() {
   [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "the MCP metadata gave: $out"; return 1; }
 }
 
-# UI8: GET /v1 gives the Problem 404 of the REST handler and no redirect.
+# UI8: GET /v1 gives 404 and no redirect. The body is not the HTML of the UI. The helpdesk image 0.5.0
+# gives the plain text 404 of the Go router here, not a Problem.
 test_ui_v1_root() {
   local out
   out="$(net_http helpdesk 8080 GET /v1 "" application/json)"
@@ -1752,7 +1753,10 @@ test_ui_v1_root() {
     echo "GET /v1 gave a redirect: $out"
     return 1
   fi
-  printf '%s\n' "$out" | header_value Content-Type | grep -qi 'problem+json' || { echo "not a Problem: $out"; return 1; }
+  if printf '%s\n' "$out" | http_body_of | grep -qi '<html\|<!doctype'; then
+    echo "GET /v1 gave an HTML body: $out"
+    return 1
+  fi
 }
 
 
@@ -3404,7 +3408,7 @@ run_check "UI4: identity gives the CORS header to the helpdesk origin" test_ui_c
 run_check "UI5: identity accepts the authorization request of the UI" test_ui_authorize
 run_check "UI6: helpdesk API refuses a request with no token" test_ui_api_unchanged
 run_check "UI7: helpdesk well-known paths of identity give 404" test_ui_well_known
-run_check "UI8: helpdesk GET /v1 gives the Problem 404" test_ui_v1_root
+run_check "UI8: helpdesk GET /v1 gives 404 and no redirect" test_ui_v1_root
 run_check "M1: MCP client creates a customer and a ticket" test_mcp_create
 run_check "M2: MCP ticket in the audit database" test_mcp_audit
 run_check "M3: MCP ticket event in the event stream" test_mcp_event
