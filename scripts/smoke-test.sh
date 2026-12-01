@@ -2745,7 +2745,8 @@ test_pager_outputs_healthy() {
   esac
   code="$(dc ps -a --format '{{.Service}} {{.State}} {{.ExitCode}}' | awk '$1 == "pager-import-grafana-source" { print $NF }')"
   [ "$code" = "0" ] || { echo "pager-import-grafana-source did not exit with code 0: $code"; return 1; }
-  dc exec -T pager env 2>/dev/null | grep -qx 'PAGER_EMAIL__URL=http://email:8080' ||
+  # The pager image has no shell, so the check reads the config of Compose.
+  dc config 2>/dev/null | grep -q 'PAGER_EMAIL__URL: http://email:8080' ||
     { echo "the pager has no PAGER_EMAIL__URL with the value http://email:8080"; return 1; }
 }
 

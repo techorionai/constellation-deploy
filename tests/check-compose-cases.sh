@@ -328,8 +328,8 @@ else
   u4_out="$(webhook_config "$tmp/env" --profile webhook-receiver | service_block webhook-receiver)"
   if printf '%s\n' "$u4_out" | grep -qE 'image: .*@sha256:[0-9a-f]{64}' \
     && ! printf '%s\n' "$u4_out" | grep -qE 'published|ports:' \
-    && [ "$(printf '%s\n' "$u4_out" | awk '/^    networks:/ {n = 1; next} n && /^      [a-z]/ {print $1} n && /^    [a-z]/ {n = 0}')" = "webhooks:" ]; then
-    echo "ok: 018-U4: the receiver is profile only, has a digest, no port, and only the network webhooks"
+    && [ "$(printf '%s\n' "$u4_out" | awk '/^    networks:/ {n = 1; next} n && /^      [a-z]/ {print $1} n && /^    [a-z]/ {n = 0}' | sort | tr '\n' ' ')" = "pager-webhooks: webhooks: " ]; then
+    echo "ok: 018-U4: the receiver is profile only, has a digest, no port, and only the networks webhooks and pager-webhooks"
   else
     echo "FAIL: 018-U4: the receiver service is wrong"
     echo "$u4_out"
