@@ -94,7 +94,7 @@ d="$(fresh)"
 echo 'clients: []' > "$d/c.yaml"
 ok=1
 for bad in http://helpdesk.example.com https://h.example.com/ https://h.example.com/x https://u@h.example.com \
-  ftp://h.example.com "https://h.example.com?x=1" "https://h.example.com#x" "" "localhost:8081"; do
+  ftp://h.example.com "https://h.example.com?x=1" "https://h.example.com#x" "" "localhost:8081"   http://localhost.example.com http://127.0.0.1.evil.com http://localhost:0 http://localhost:99999   https://h.example.com:0 https://h.example.com:65536 https://a..b https://.a.com https://a.com. https://-a.com; do
   if run "$d" --clients-file c.yaml helpdesk-ui helpdesk "$bad" >/dev/null; then
     ok=0
     echo "accepted: $bad"
@@ -109,7 +109,20 @@ if grep -qxF '      - https://helpdesk.example.com:8443/auth/callback' "$d/c.yam
 for good in http://127.0.0.1:8081 'http://[::1]:8081' http://localhost; do
   d="$(fresh)"
   run "$d" --clients-file c.yaml helpdesk-ui helpdesk "$good" >/dev/null || fail "U7: $good" "refused"
+  if grep -qxF "      - $good/auth/callback" "$d/c.yaml"; then pass "U7: $good"; else fail "U7: $good" "$(cat "$d/c.yaml")"; fi
 done
+# The port limits 1 and 65535 are valid.
+for good in https://h.example.com:1 https://h.example.com:65535; do
+  d="$(fresh)"
+  run "$d" --clients-file c.yaml helpdesk-ui helpdesk "$good" >/dev/null || fail "U7: $good" "refused"
+done
+# R9: a loopback URL gives a warning. An https host gives none.
+d="$(fresh)"
+out="$(run "$d" --clients-file c.yaml helpdesk-ui helpdesk http://localhost:8081)"
+if printf '%s' "$out" | grep -q 'WARNING.*loopback'; then pass "U7: loopback warning"; else fail "U7: loopback warning" "$out"; fi
+d="$(fresh)"
+out="$(run "$d" --clients-file c.yaml helpdesk-ui helpdesk https://h.example.com)"
+if printf '%s' "$out" | grep -q WARNING; then fail "U7: no warning" "$out"; else pass "U7: no warning"; fi
 
 # U8: a bad ID and a bad app.
 d="$(fresh)"

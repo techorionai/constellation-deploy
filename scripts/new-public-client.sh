@@ -56,8 +56,12 @@ base_url="$3"
 [[ "$app" =~ ^[a-z][a-z0-9_]{0,31}$ ]] || die "bad app name: $app"
 # The rule of HELPDESK_PUBLIC_BASE_URL: http or https, a host, an optional port, no path, no
 # slash at the end, no query, no fragment, and no user info.
-[[ "$base_url" =~ ^(http|https)://(\[::1\]|[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)(:[0-9]{1,5})?$ ]] \
-  || die "bad base URL: $base_url. It must be http or https, with a host and no path, no slash at the end, no query, and no user info."
+label='[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?'
+[[ "$base_url" =~ ^(http|https)://(\[::1\]|$label(\.$label)*)(:[0-9]{1,5})?$ ]]   || die "bad base URL: $base_url. It must be http or https, with a host and no path, no slash at the end, no query, and no user info."
+if [[ "$base_url" =~ :([0-9]+)$ ]]; then
+  port="${BASH_REMATCH[1]}"
+  { [ "$((10#$port))" -ge 1 ] && [ "$((10#$port))" -le 65535 ]; } || die "bad port in the base URL: $base_url. The port must be from 1 to 65535."
+fi
 scheme="${base_url%%://*}"
 if [ "$scheme" = http ]; then
   host="${base_url#http://}"
@@ -66,6 +70,14 @@ if [ "$scheme" = http ]; then
     *) die "an http base URL is allowed for localhost, 127.0.0.1, and [::1] only: $base_url" ;;
   esac
 fi
+
+# A loopback client is for local use only. In production, the clients file must not keep it.
+case "${base_url#*://}" in
+  localhost | localhost:* | 127.0.0.1 | 127.0.0.1:* | '[::1]' | '[::1]:'*)
+    echo "WARNING: $base_url is a loopback address. Use this client for local use only." >&2
+    echo "WARNING: If the public base URL changes, replace the entry $id and restart identity." >&2
+    ;;
+esac
 
 clients_file_examine "$clients_file"
 if clients_file_has_id "$clients_file" "$id"; then

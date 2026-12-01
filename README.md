@@ -22,7 +22,7 @@ bash scripts/new-service-client.sh helpdesk events:producer
 bash scripts/new-service-client.sh email events:producer
 bash scripts/new-service-client.sh pager events:producer email:sender
 # Make the public client of the helpdesk UI. The UI is at HELPDESK_PUBLIC_BASE_URL.
-bash scripts/new-public-client.sh helpdesk-ui helpdesk "$(sed -n 's/^HELPDESK_PUBLIC_BASE_URL=//p' .env)"
+bash scripts/new-public-client.sh helpdesk-ui helpdesk "$(sed -n 's/^HELPDESK_PUBLIC_BASE_URL=//p' .env | tr -d "\"'\r")"
 # Make the intake token of Grafana for the pager (see docs/compose.md).
 printf 'pgi_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\r\n')" > secrets/pager-grafana-token
 # On Linux: sudo chown 65532:0 secrets/pager-grafana-token && chmod 0440 secrets/pager-grafana-token

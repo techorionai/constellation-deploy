@@ -1691,10 +1691,15 @@ test_ui_config() {
 
 # UI3: the URL of a link template gives the HTML of the UI.
 test_ui_link_template() {
-  local out
+  local out root
   out="$(net_http helpdesk 8080 GET "/tickets/00000000-0000-4000-8000-000000000000" "" text/html)"
   [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "GET /tickets/<uuid> gave: $out"; return 1; }
   printf '%s\n' "$out" | header_value Content-Type | grep -qi '^text/html' || { echo "not HTML: $out"; return 1; }
+  # The body must be the document of the UI. It must be the same as the body of GET /.
+  root="$(net_http helpdesk 8080 GET / "" text/html)"
+  [ -n "$(printf '%s\n' "$out" | http_body_of)" ] || { echo "empty body: $out"; return 1; }
+  [ "$(printf '%s\n' "$out" | http_body_of)" = "$(printf '%s\n' "$root" | http_body_of)" ] \
+    || { echo "the body is not the document of GET /: $out"; return 1; }
 }
 
 # UI4: identity answers the CORS preflight for the origin of the helpdesk.
@@ -1707,10 +1712,13 @@ test_ui_cors() {
 
 # UI5: identity accepts the authorization request of the UI and redirects to the login page.
 test_ui_authorize() {
-  local out base scope code
+  local out base scope code redirect
   base="$(envval HELPDESK_PUBLIC_BASE_URL)"
+  redirect="$base/auth/callback"
+  redirect="${redirect//:/%3A}"
+  redirect="${redirect//\//%2F}"
   scope="openid%20email%20profile%20offline_access%20helpdesk:ticket:read%20helpdesk:ticket:write%20helpdesk:customer:read%20helpdesk:customer:write"
-  out="$(net_http identity 8080 GET "/oauth/authorize?client_id=helpdesk-ui&redirect_uri=$base/auth/callback&response_type=code&scope=$scope&state=$(random_hex 16)&nonce=$(random_hex 16)&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256" "" text/plain)"
+  out="$(net_http identity 8080 GET "/oauth/authorize?client_id=helpdesk-ui&redirect_uri=$redirect&response_type=code&scope=$scope&state=$(random_hex 16)&nonce=$(random_hex 16)&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256" "" text/plain)"
   code="$(printf '%s\n' "$out" | http_status_of)"
   case "$code" in
     302 | 303 | 307) ;;
@@ -1753,12 +1761,15 @@ test_ui_v1_root() {
     echo "GET /v1 gave a redirect: $out"
     return 1
   fi
+  if printf '%s\n' "$out" | header_value Content-Type | grep -qi 'text/html'; then
+    echo "GET /v1 gave the type text/html: $out"
+    return 1
+  fi
   if printf '%s\n' "$out" | http_body_of | grep -qi '<html\|<!doctype'; then
     echo "GET /v1 gave an HTML body: $out"
     return 1
   fi
 }
-
 
 # A stateless request has the protocol version and the client capabilities in params._meta.
 mcp_meta='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'

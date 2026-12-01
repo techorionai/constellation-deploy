@@ -33,10 +33,10 @@
    bash scripts/new-service-client.sh helpdesk events:producer
    bash scripts/new-service-client.sh email events:producer
    bash scripts/new-service-client.sh pager events:producer email:sender
-   bash scripts/new-public-client.sh helpdesk-ui helpdesk "$(sed -n 's/^HELPDESK_PUBLIC_BASE_URL=//p' .env)"
+   bash scripts/new-public-client.sh helpdesk-ui helpdesk "$(sed -n 's/^HELPDESK_PUBLIC_BASE_URL=//p' .env | tr -d "\"'\r")"
    ```
 
-   The last command reads `HELPDESK_PUBLIC_BASE_URL` from `.env`. Set it in `.env` first.
+   The last command reads `HELPDESK_PUBLIC_BASE_URL` from `.env`. Set it in `.env` first. The command removes quotes and CR characters from the value. The script refuses a value that is not a correct base URL. The default value `http://localhost:8081` is for local use only. For a public install, set the real `https://` URL first, because the script cannot change an entry later.
 
    Then set the owner of the key as the script prints (`sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem secrets/pager-client-key.pem secrets/pager-master-key`). On Docker Desktop, use the fallback in "Service clients".
 
@@ -372,8 +372,8 @@ The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/t
 
 The helpdesk image serves a web UI for support agents and viewers. The UI is at `<HELPDESK_PUBLIC_BASE_URL>/`. It logs in users through identity, with a public client and PKCE.
 
-- Set `HELPDESK_PUBLIC_BASE_URL` in `.env`. Then make the public client with the value of that variable: `bash scripts/new-public-client.sh helpdesk-ui helpdesk <HELPDESK_PUBLIC_BASE_URL>` (see "Public clients"). `compose.yaml` sets `HELPDESK_UI__CLIENT_ID` to `helpdesk-ui`. The client ID in the clients file must be the same.
-- The redirect URI must be equal to `<HELPDESK_PUBLIC_BASE_URL>/auth/callback`. If you change `HELPDESK_PUBLIC_BASE_URL`, change the entry in the clients file and restart identity. Identity reads the clients file at the start only.
+- Set `HELPDESK_PUBLIC_BASE_URL` in `.env`. Then make the public client with the value of that variable: `bash scripts/new-public-client.sh helpdesk-ui helpdesk <HELPDESK_PUBLIC_BASE_URL>` (see "Public clients"). `compose.yaml` sets `HELPDESK_UI__CLIENT_ID` to `helpdesk-ui`. The client ID in the clients file must be the same. Do not use another ID in the command, because the UI and identity then do not match and the login fails. If you must use another ID, change `HELPDESK_UI__CLIENT_ID` in `compose.yaml` to the same value.
+- The redirect URI must be equal to `<HELPDESK_PUBLIC_BASE_URL>/auth/callback`. If you change `HELPDESK_PUBLIC_BASE_URL`, change the entry in the clients file and restart identity. Identity reads the clients file at the start only. The script refuses to add a client that exists. Delete the old `helpdesk-ui` entry from the clients file by hand and then run the script again. A loopback entry (`http://localhost:8081/auth/callback`) that stays in the clients file of a public install lets a local process on the machine of a user get a login code. Replace it, and then restart identity.
 - `IDENTITY_ISSUER` must be a URL that the browser can open. The Content Security Policy of the UI allows `connect-src` to the helpdesk origin and the origin of the issuer.
 - Give the role `helpdesk:support_agent` or `helpdesk:viewer` to a user with the operation `UserRoles_assign` of identity. A user with no helpdesk role gets `invalid_scope` at the login.
 - Open `<HELPDESK_PUBLIC_BASE_URL>/` in a browser to use the UI.
@@ -1081,7 +1081,7 @@ Identity `0.9.0` limits the denied token entries. See "Audit stream retention" a
 This release changes the helpdesk image from `0.3.1` to `0.5.0`. The new image serves a web UI. It adds the variable `HELPDESK_UI__CLIENT_ID`, which `compose.yaml` sets to `helpdesk-ui`. Do these steps in this order:
 
 1. Get the files of the new release.
-2. Make the public client of the UI with the value of `HELPDESK_PUBLIC_BASE_URL` from `.env`: `bash scripts/new-public-client.sh helpdesk-ui helpdesk <HELPDESK_PUBLIC_BASE_URL>`.
+2. Make the public client of the UI with the value of `HELPDESK_PUBLIC_BASE_URL` from `.env`: `bash scripts/new-public-client.sh helpdesk-ui helpdesk <HELPDESK_PUBLIC_BASE_URL>`. If the clients file has an old `helpdesk-ui` entry with a different URL (for example a loopback URL), delete that entry first. The script prints a warning for a loopback URL.
 3. Run `docker compose up -d`. Identity restarts and reads the new client. The helpdesk starts with the new image.
 4. Open `<HELPDESK_PUBLIC_BASE_URL>/` in a browser. If you use a reverse proxy, make sure that it forwards all paths (see "Helpdesk UI").
 
