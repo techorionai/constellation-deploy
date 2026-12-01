@@ -267,7 +267,7 @@ test_up() {
 check_states() {
   local states service state health code
   states="$(dc ps -a --format '{{.Service}} {{.State}} {{.Health}} {{.ExitCode}}')"
-  for service in postgres valkey prometheus grafana identity events audit helpdesk email pager mailpit; do
+  for service in postgres valkey prometheus grafana identity events audit helpdesk email pager mailpit backup; do
     health="$(printf '%s\n' "$states" | awk -v s="$service" '$1 == s { print $3 }')"
     if [ "$health" != "healthy" ]; then
       echo "$service is not healthy: $health"
@@ -568,6 +568,15 @@ make_keys() {
   PAGER_GRAFANA_TOKEN_FILE="$host_dir/pager-grafana-token"
   PAGER_SECRETS_MASTER_KEY_FILE="$host_dir/pager-master-key"
   IDENTITY_CLIENTS_PATH="$host_dir/identity-clients.yaml"
+  # Plan 023 D4: the age key pair of the backup job. keygen runs with the user of the host, so it can write in the folder.
+  # The recipient goes to the backup job. The identity file goes to the restore job.
+  docker run --rm --user "$(id -u)" -v "$host_dir:/out" "$(backup_image)" keygen --out /out/backup.agekey \
+    > "$key_dir/backup-recipient" || return 1
+  chmod 0444 "$key_dir/backup.agekey"
+  BACKUP_AGE_RECIPIENT="$(grep -o 'age1[a-z0-9]*' "$key_dir/backup-recipient" | head -n 1)"
+  [ -n "$BACKUP_AGE_RECIPIENT" ] || { echo "keygen gave no recipient"; return 1; }
+  BACKUP_AGE_IDENTITY_FILE="$host_dir/backup.agekey"
+  export BACKUP_AGE_RECIPIENT BACKUP_AGE_IDENTITY_FILE
   export IDENTITY_MASTER_KEY_FILE EVENTS_CLIENT_KEY_FILE AUDIT_CLIENT_KEY_FILE HELPDESK_CLIENT_KEY_FILE IDENTITY_CLIENTS_PATH
   export EMAIL_CLIENT_KEY_FILE EMAIL_SECRETS_MASTER_KEY_FILE EVENTS_SECRETS_MASTER_KEY_FILE
   export PAGER_CLIENT_KEY_FILE PAGER_GRAFANA_TOKEN_FILE PAGER_SECRETS_MASTER_KEY_FILE
@@ -2975,6 +2984,186 @@ test_pager_channel_bad_url() {
   printf '%s' "$out" | grep -qF '/url' || { echo "the answer has no field /url"; return 1; }
 }
 
+# ---- Plan 023: the backup job and the restore procedure ----
+
+# The image of the backup job, from compose.yaml.
+backup_image() {
+  grep -E '^[[:space:]]+image:[[:space:]]*ghcr\.io/techorionai/constellation-backup:' compose.yaml \
+    | head -n 1 | sed -E 's/^[[:space:]]+image:[[:space:]]*//' | tr -d '\r"'
+}
+
+# The Compose command for the restore job. Arguments: the arguments of docker compose.
+dc_restore() {
+  docker compose -p "$project" --env-file "$env_file" -f compose.yaml -f compose.backup-restore.yaml "$@"
+}
+
+# The role name of the admin and the password of the admin.
+pg_admin() {
+  pg "$(envval POSTGRES_USER)" "$(envval POSTGRES_PASSWORD)" "$@"
+}
+
+# The databases of the services: each name of CONSTELLATION_SERVICES.
+service_databases() {
+  envval CONSTELLATION_SERVICES | tr -d '\r' | tr ',' ' '
+}
+
+# 023-I1: the role backup is a member of pg_read_all_data and has CONNECT on postgres and on each service database.
+test_backup_role() {
+  local db
+  expect_exact t pg_admin postgres \
+    -c "SELECT pg_has_role('backup', 'pg_read_all_data', 'MEMBER')" || return 1
+  for db in postgres $(service_databases); do
+    expect_exact t pg_admin postgres \
+      -c "SELECT has_database_privilege('backup', '$db', 'CONNECT')" || { echo "no CONNECT on $db"; return 1; }
+  done
+  expect_exact 3 pg_admin postgres -c "SELECT rolconnlimit FROM pg_roles WHERE rolname = 'backup'" || return 1
+}
+
+# 023-I2: the role backup cannot change data and cannot make a table.
+test_backup_role_read_only() {
+  local password table
+  password="$(envval BACKUP_DB_PASSWORD)"
+  table="$(pg backup "$password" helpdesk -c "SELECT quote_ident(table_name) FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' LIMIT 1")" || return 1
+  [ -n "$table" ] || { echo "the helpdesk database has no table"; return 1; }
+  expect_refused "permission denied" pg backup "$password" helpdesk -c "INSERT INTO public.$table DEFAULT VALUES" || return 1
+  expect_refused "permission denied" pg backup "$password" helpdesk -c 'CREATE TABLE public.smoke_backup_t (id int)'
+}
+
+# 023-I3: the service backup is healthy within 60 seconds.
+backup_is_healthy() {
+  [ "$(dc ps -a --format '{{.Service}} {{.Health}}' | awk '$1 == "backup" { print $2 }')" = "healthy" ]
+}
+test_backup_healthy() {
+  poll 60 backup_is_healthy || { echo "backup is not healthy in 60 seconds"; dc logs --tail 40 backup; return 1; }
+}
+
+# 023-I4: one backup set. Each service database has an encrypted dump file with the age header.
+test_backup_create() {
+  local db header out
+  out="$(dc exec -T backup /constellation-backup create --all 2>&1)" || { printf '%s\n' "$out" | tail -n 20; return 1; }
+  for db in $(service_databases); do
+    header="$(dc exec -T backup sh -c "head -c 21 /var/lib/constellation-backup/*/$db.dump.age" 2>&1 | tr -d '\r')"
+    if [ "$header" != "age-encryption.org/v1" ]; then
+      echo "the dump of $db has no age header: $header"
+      return 1
+    fi
+  done
+  dc exec -T backup /constellation-backup list 2>&1 | grep -q 'complete' || { echo "list shows no complete set"; return 1; }
+}
+
+# 023-I6: a restore with the services running and no --terminate-connections stops with exit code 5. The data stays.
+test_restore_busy() {
+  local code out count
+  out="$(dc_restore run --rm --no-deps -T backup-restore --all 2>&1)"
+  code=$?
+  if [ "$code" -ne 5 ]; then
+    echo "the restore gave exit code $code, not 5"
+    printf '%s\n' "$out" | tail -n 20
+    return 1
+  fi
+  count="$(pg_admin postgres -c "SELECT count(*) FROM pg_database WHERE position('__restore' in datname) > 0")" || return 1
+  [ "$count" = "0" ] || { echo "a __restore database stays: $count"; return 1; }
+}
+
+# 023-I5: the restore procedure of docs/compose.md. A marker row is in the backup, then the row is deleted, the
+# services stop, the restore runs, and the marker is back.
+test_restore() {
+  local out code count end
+  pg_admin helpdesk -c 'CREATE TABLE smoke_marker (v text)' -c "INSERT INTO smoke_marker VALUES ('before-backup')" >/dev/null || return 1
+  dc exec -T backup /constellation-backup create --all >/dev/null 2>&1 || { echo "the backup failed"; return 1; }
+  pg_admin helpdesk -c 'DELETE FROM smoke_marker' >/dev/null || return 1
+  dc stop backup identity events audit helpdesk email pager >/dev/null 2>&1 || return 1
+  out="$(dc_restore run --rm --no-deps -T backup-restore --all --terminate-connections --drop-previous 2>&1)"
+  code=$?
+  printf '%s\n' "$out" > "$key_dir/restore-output.txt"
+  if [ "$code" -ne 0 ]; then
+    echo "the restore gave exit code $code"
+    printf '%s\n' "$out" | tail -n 30
+    return 1
+  fi
+  count="$(pg_admin helpdesk -c 'SELECT count(*) FROM smoke_marker')" || return 1
+  [ "$count" = "1" ] || { echo "the marker row is not back: $count"; return 1; }
+  count="$(pg_admin postgres -c "SELECT count(*) FROM pg_database WHERE position('__pre_' in datname) > 0 OR position('__restore' in datname) > 0")" || return 1
+  [ "$count" = "0" ] || { echo "a __pre_ or __restore database stays: $count"; return 1; }
+  dc up -d >/dev/null 2>&1 || { echo "docker compose up -d failed after the restore"; return 1; }
+  end=$((SECONDS + 300))
+  until check_states >/dev/null 2>&1; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      check_states
+      dc ps -a
+      return 1
+    fi
+    sleep 3
+  done
+}
+
+# 023-I7: no password and no identity in the logs. The restore container has only the admin password.
+test_backup_no_secret_in_logs() {
+  local logs identity_body name
+  logs="$(dc logs backup 2>&1)
+$(cat "$key_dir/restore-output.txt" 2>/dev/null)"
+  identity_body="$(grep -v '^#' "$key_dir/backup.agekey" | tr -d '\r\n')"
+  for name in BACKUP_DB_PASSWORD POSTGRES_PASSWORD; do
+    if printf '%s' "$logs" | grep -qF -- "$(envval "$name")"; then
+      echo "a backup log has the value of $name"
+      return 1
+    fi
+  done
+  if printf '%s' "$logs" | grep -qF -e "$identity_body" -e 'AGE-SECRET-KEY'; then
+    echo "a backup log has the age identity"
+    return 1
+  fi
+  local variables
+  variables="$(dc_restore run --rm --no-deps -T --entrypoint env backup-restore 2>&1 | tr -d '\r')"
+  if ! printf '%s\n' "$variables" | grep -q '^BACKUP_DB_PASSWORD='; then
+    echo "backup-restore has no BACKUP_DB_PASSWORD"
+    return 1
+  fi
+  if printf '%s\n' "$variables" | grep -E 'PASSWORD' | grep -vq '^BACKUP_DB_PASSWORD=' ; then
+    echo "backup-restore has another password variable"
+    return 1
+  fi
+}
+
+# 023-I8: a weak BACKUP_DB_PASSWORD stops provision-postgres. The role backup does not change.
+test_backup_weak_password() {
+  local weak msg
+  for weak in change-me short-pw; do
+    msg=placeholder
+    [ "$weak" = short-pw ] && msg="too short"
+    expect_refused "$msg" dc run --rm --no-deps -T -e "BACKUP_DB_PASSWORD=$weak" provision-postgres || return 1
+  done
+  expect_exact 1 pg backup "$(envval BACKUP_DB_PASSWORD)" postgres -c 'SELECT 1'
+}
+
+# 023-I9: keygen with the user of the host in a folder with mode 0700. config check with a cron that starts with *.
+test_backup_keygen() {
+  local dir host_dir out image
+  image="$(backup_image)"
+  dir="$(mktemp -d)" || return 1
+  chmod 0700 "$dir"
+  host_dir="$dir"
+  if command -v cygpath >/dev/null 2>&1; then
+    host_dir="$(cygpath -m "$dir")"
+  fi
+  out="$(docker run --rm --user "$(id -u)" -v "$host_dir:/out" "$image" keygen --out /out/test.agekey 2>&1)"
+  local code=$?
+  if [ "$code" -ne 0 ] || [ ! -f "$dir/test.agekey" ] || ! printf '%s\n' "$out" | grep -q 'age1'; then
+    echo "keygen gave exit code $code: $out"
+    rm -rf "$dir"
+    return 1
+  fi
+  rm -rf "$dir"
+  dc run --rm --no-deps -T -e 'BACKUP_CRON=*/30 * * * *' backup config check 2>&1 | tail -n 20
+  [ "${PIPESTATUS[0]}" -eq 0 ]
+}
+
+# 023-I10: the service backup waits for the run that is active, so stop_grace_period is 31m.
+test_backup_grace_period() {
+  dc config 2>&1 | tr -d '\r' | awk '/^  backup:/ { inb = 1; next } /^  [a-z]/ { inb = 0 } inb && /stop_grace_period:/ { print $2 }' \
+    | grep -Eq '^31m(0s)?$' || { echo "stop_grace_period of backup is not 31m"; return 1; }
+}
+
 make_keys || { echo "FAIL: the keys of identity, events, audit, helpdesk, email, and pager"; exit 1; }
 
 # Remove a project of an earlier run.
@@ -3136,6 +3325,18 @@ run_check "019-S5: Valkey ACL of the revocation listener" test_api_token_listene
 run_check "019-S3: helpdesk refuses a revoked API token" test_api_token_helpdesk
 run_check "019-S4: email refuses a revoked API token" test_api_token_email
 run_check "019-S6: the email user has no group command on events.stream:identity" test_api_token_group_isolation
+
+# Plan 023. These checks run last, because the restore replaces the data of all databases.
+run_check "023-I1: the role backup has the read rights and CONNECT on each database" test_backup_role
+run_check "023-I2: the role backup cannot change data or make a table" test_backup_role_read_only
+run_check "023-I3: backup is healthy" test_backup_healthy
+run_check "023-I8: a weak BACKUP_DB_PASSWORD stops provision-postgres" test_backup_weak_password
+run_check "023-I9: keygen with the user of the host, config check with a cron that starts with *" test_backup_keygen
+run_check "023-I10: stop_grace_period of backup is 31m" test_backup_grace_period
+run_check "023-I4: an encrypted backup set of each service database" test_backup_create
+run_check "023-I6: a restore with running services and no --terminate-connections gives exit code 5" test_restore_busy
+run_check "023-I5: restore of all databases from one set" test_restore
+run_check "023-I7: no password and no identity in the logs, one password in the restore container" test_backup_no_secret_in_logs
 
 if [ "${#failures[@]}" -ne 0 ]; then
   echo "smoke-test: ${#failures[@]} check(s) failed: ${failures[*]}"
