@@ -512,6 +512,9 @@ make_keys() {
   # The smoke client calls the helpdesk and reads the event catalog. Only the host reads its key.
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
     smoke_helpdesk helpdesk:support_agent events:reader >/dev/null || return 1
+  # The public client of the helpdesk UI (plan 024 D4). It has the redirect URI of HELPDESK_PUBLIC_BASE_URL.
+  bash scripts/new-public-client.sh --clients-file "$key_dir/identity-clients.yaml" \
+    helpdesk-ui helpdesk "$(envval HELPDESK_PUBLIC_BASE_URL)" >/dev/null || return 1
   # The email service has one client for its events and a master key for its secrets store. The
   # smoke clients smoke_email (role sender) and smoke_email_admin (role admin) call it.
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
@@ -1639,6 +1642,119 @@ test_helpdesk_invalid_scope() {
     *) echo "unexpected result: $out"; return 1 ;;
   esac
 }
+
+# The helpdesk UI checks (UI1 to UI8) use net_http from the container postgres. The output has the
+# status line, the headers, and the body.
+
+# The value of a response header, from the output of net_http (on stdin). Argument: the header name.
+# The match of the name ignores the case.
+header_value() {
+  sed '/^$/q' | grep -i -m 1 "^$1:" | sed 's/^[^:]*:[[:space:]]*//; s/[[:space:]]*$//'
+}
+
+# The origin (scheme, host, and port) of a URL. Argument: the URL.
+url_origin() {
+  printf '%s' "$1" | sed -E 's#^(https?://[^/]+).*#\1#'
+}
+
+# Check that a header of a response has an exact value. Arguments: the response, the name, the value.
+expect_header() {
+  local got
+  got="$(printf '%s\n' "$1" | header_value "$2")"
+  [ "$got" = "$3" ] || { echo "the header $2 is '$got' and not '$3'"; return 1; }
+}
+
+# UI1: the helpdesk serves the UI on / with the headers of helpdesk#11 D3.
+test_ui_root() {
+  local out csp
+  out="$(net_http helpdesk 8080 GET / "" text/html)"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "GET / gave: $out"; return 1; }
+  csp="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' $(url_origin "$(envval IDENTITY_ISSUER)"); object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+  expect_header "$out" Content-Type "text/html; charset=utf-8" || return 1
+  expect_header "$out" Cache-Control "no-cache" || return 1
+  expect_header "$out" Content-Security-Policy "$csp" || return 1
+  expect_header "$out" X-Content-Type-Options "nosniff" || return 1
+  expect_header "$out" Referrer-Policy "no-referrer" || return 1
+  expect_header "$out" Cross-Origin-Opener-Policy "same-origin" || return 1
+}
+
+# UI2: /config.json has the issuer and the client ID of the UI.
+test_ui_config() {
+  local out body
+  out="$(net_http helpdesk 8080 GET /config.json "" application/json)"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "GET /config.json gave: $out"; return 1; }
+  body="$(printf '%s\n' "$out" | http_body_of | tr -d ' \n')"
+  printf '%s' "$body" | grep -qF "\"issuer\":\"$(envval IDENTITY_ISSUER)\"" || { echo "wrong issuer in: $body"; return 1; }
+  printf '%s' "$body" | grep -qF '"clientId":"helpdesk-ui"' || { echo "wrong clientId in: $body"; return 1; }
+  expect_header "$out" Cache-Control "no-store" || return 1
+}
+
+# UI3: the URL of a link template gives the HTML of the UI.
+test_ui_link_template() {
+  local out
+  out="$(net_http helpdesk 8080 GET "/tickets/00000000-0000-4000-8000-000000000000" "" text/html)"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "GET /tickets/<uuid> gave: $out"; return 1; }
+  printf '%s\n' "$out" | header_value Content-Type | grep -qi '^text/html' || { echo "not HTML: $out"; return 1; }
+}
+
+# UI4: identity answers the CORS preflight for the origin of the helpdesk.
+test_ui_cors() {
+  local out base
+  base="$(envval HELPDESK_PUBLIC_BASE_URL)"
+  out="$(net_http identity 8080 OPTIONS /oauth/token "" text/plain "" "Origin: $base"$'\r\n'"Access-Control-Request-Method: POST")"
+  expect_header "$out" Access-Control-Allow-Origin "$base" || { echo "$out"; return 1; }
+}
+
+# UI5: identity accepts the authorization request of the UI and redirects to the login page.
+test_ui_authorize() {
+  local out base scope code
+  base="$(envval HELPDESK_PUBLIC_BASE_URL)"
+  scope="openid%20email%20profile%20offline_access%20helpdesk:ticket:read%20helpdesk:ticket:write%20helpdesk:customer:read%20helpdesk:customer:write"
+  out="$(net_http identity 8080 GET "/oauth/authorize?client_id=helpdesk-ui&redirect_uri=$base/auth/callback&response_type=code&scope=$scope&state=$(random_hex 16)&nonce=$(random_hex 16)&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256" "" text/plain)"
+  code="$(printf '%s\n' "$out" | http_status_of)"
+  case "$code" in
+    302 | 303 | 307) ;;
+    *) echo "the authorization request gave status $code: $out"; return 1 ;;
+  esac
+  printf '%s\n' "$out" | header_value Location | grep -qF '/login?authRequest=' || { echo "no redirect to the login page: $out"; return 1; }
+}
+
+# UI6: the UI does not change the API. A request with no token gets 401.
+test_ui_api_unchanged() {
+  local out
+  out="$(net_http helpdesk 8080 GET /v1/tickets "" application/json)"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "401" ] || { echo "GET /v1/tickets gave: $out"; return 1; }
+  printf '%s\n' "$out" | header_value Content-Type | grep -qi 'problem+json' || { echo "not a Problem: $out"; return 1; }
+}
+
+# UI7: the well-known paths of the authorization server and the protected resource give 404 with a
+# body that is not HTML. The metadata path of the MCP endpoint still gives 200.
+test_ui_well_known() {
+  local out path
+  for path in /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource; do
+    out="$(net_http helpdesk 8080 GET "$path" "" application/json)"
+    [ "$(printf '%s\n' "$out" | http_status_of)" = "404" ] || { echo "GET $path gave: $out"; return 1; }
+    if printf '%s\n' "$out" | http_body_of | grep -qi '<html\|<!doctype'; then
+      echo "GET $path gave an HTML body: $out"
+      return 1
+    fi
+  done
+  out="$(net_http helpdesk 8080 GET /.well-known/oauth-protected-resource/mcp "" application/json)"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "the MCP metadata gave: $out"; return 1; }
+}
+
+# UI8: GET /v1 gives the Problem 404 of the REST handler and no redirect.
+test_ui_v1_root() {
+  local out
+  out="$(net_http helpdesk 8080 GET /v1 "" application/json)"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "404" ] || { echo "GET /v1 gave: $out"; return 1; }
+  if [ -n "$(printf '%s\n' "$out" | header_value Location)" ]; then
+    echo "GET /v1 gave a redirect: $out"
+    return 1
+  fi
+  printf '%s\n' "$out" | header_value Content-Type | grep -qi 'problem+json' || { echo "not a Problem: $out"; return 1; }
+}
+
 
 # A stateless request has the protocol version and the client capabilities in params._meta.
 mcp_meta='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
@@ -3281,6 +3397,14 @@ run_check "S6: helpdesk refuses a token with a read scope" test_helpdesk_denied
 run_check "S7: no secret in the helpdesk log" test_helpdesk_no_secret_in_logs
 run_check "S8: helpdesk port is on 127.0.0.1" test_helpdesk_port
 run_check "S9: a scope that the client does not have" test_helpdesk_invalid_scope
+run_check "UI1: helpdesk serves the UI with the security headers" test_ui_root
+run_check "UI2: helpdesk config.json has the issuer and the client ID" test_ui_config
+run_check "UI3: helpdesk serves the UI on a link template URL" test_ui_link_template
+run_check "UI4: identity gives the CORS header to the helpdesk origin" test_ui_cors
+run_check "UI5: identity accepts the authorization request of the UI" test_ui_authorize
+run_check "UI6: helpdesk API refuses a request with no token" test_ui_api_unchanged
+run_check "UI7: helpdesk well-known paths of identity give 404" test_ui_well_known
+run_check "UI8: helpdesk GET /v1 gives the Problem 404" test_ui_v1_root
 run_check "M1: MCP client creates a customer and a ticket" test_mcp_create
 run_check "M2: MCP ticket in the audit database" test_mcp_audit
 run_check "M3: MCP ticket event in the event stream" test_mcp_event

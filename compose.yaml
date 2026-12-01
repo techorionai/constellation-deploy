@@ -406,7 +406,7 @@ services:
 
   helpdesk:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-helpdesk:0.3.1
+    image: ghcr.io/techorionai/constellation-helpdesk:0.5.0
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -434,6 +434,8 @@ services:
       HELPDESK_PUBLIC_BASE_URL: ${HELPDESK_PUBLIC_BASE_URL:?set HELPDESK_PUBLIC_BASE_URL in .env}
       # Origins that the MCP endpoint accepts. Empty means only requests with no Origin header.
       HELPDESK_MCP__ALLOWED_ORIGINS: ${HELPDESK_MCP_ALLOWED_ORIGINS:-}
+      # The client ID of the public client of the web UI. The clients file of identity must have it. See docs/compose.md.
+      HELPDESK_UI__CLIENT_ID: helpdesk-ui
       # The service client of the helpdesk. The private key is the Compose secret
       # helpdesk_client_key. The key ID and the key path are not secrets.
       HELPDESK_CLIENT__ID: helpdesk
