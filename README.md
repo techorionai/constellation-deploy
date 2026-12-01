@@ -21,6 +21,8 @@ bash scripts/new-service-client.sh audit
 bash scripts/new-service-client.sh helpdesk events:producer
 bash scripts/new-service-client.sh email events:producer
 bash scripts/new-service-client.sh pager events:producer email:sender
+# Make the public client of the helpdesk UI. The UI is at HELPDESK_PUBLIC_BASE_URL.
+bash scripts/new-public-client.sh helpdesk-ui helpdesk "$(sed -n 's/^HELPDESK_PUBLIC_BASE_URL=//p' .env | tr -d "\"'\r")"
 # Make the intake token of Grafana for the pager (see docs/compose.md).
 printf 'pgi_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\r\n')" > secrets/pager-grafana-token
 # On Linux: sudo chown 65532:0 secrets/pager-grafana-token && chmod 0440 secrets/pager-grafana-token
@@ -41,6 +43,7 @@ See [docs/compose.md](docs/compose.md) for the configuration, the identity setup
 ```sh
 bash scripts/check-compose.sh      # Static checks
 bash tests/new-service-client-cases.sh  # Tests of the client key script
+bash tests/new-public-client-cases.sh   # Tests of the public client script
 bash tests/check-compose-cases.sh  # Negative cases of the static checks
 bash scripts/smoke-test.sh         # Live containers (needs Docker)
 ```

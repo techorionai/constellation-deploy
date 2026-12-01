@@ -25,7 +25,7 @@
 
    Then set the owner and the mode of the files (see "Master key", "Email service", and "Pager service").
 
-5. Make the client keys of the events, audit, helpdesk, and email services and the clients file of identity (see "Service clients"). Run this step before `docker compose up -d`. Without the clients file, identity does not start, and Docker makes no directory at the missing path.
+5. Make the client keys of the events, audit, helpdesk, email, and pager services, the public client of the helpdesk UI, and the clients file of identity (see "Service clients" and "Public clients"). Run this step before `docker compose up -d`. Without the clients file, identity does not start, and Docker makes no directory at the missing path.
 
    ```sh
    bash scripts/new-service-client.sh events
@@ -33,7 +33,10 @@
    bash scripts/new-service-client.sh helpdesk events:producer
    bash scripts/new-service-client.sh email events:producer
    bash scripts/new-service-client.sh pager events:producer email:sender
+   bash scripts/new-public-client.sh helpdesk-ui helpdesk "$(sed -n 's/^HELPDESK_PUBLIC_BASE_URL=//p' .env | tr -d "\"'\r")"
    ```
+
+   The last command reads `HELPDESK_PUBLIC_BASE_URL` from `.env`. Set it in `.env` first. The command removes quotes and CR characters from the value. The script refuses a value that is not a correct base URL. The default value `http://localhost:8081` is for local use only. For a public install, set the real `https://` URL first, because the script cannot change an entry later.
 
    Then set the owner of the key as the script prints (`sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem secrets/pager-client-key.pem secrets/pager-master-key`). On Docker Desktop, use the fallback in "Service clients".
 
@@ -349,7 +352,7 @@ The service `audit` is the audit service of the platform. It uses the image `ghc
 
 ## Helpdesk service
 
-The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/techorionai/constellation-helpdesk:0.3.1`, the database `helpdesk`, and the Valkey user `helpdesk`. It publishes its API port `8080` as `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}`. The admin port `9090` is not published.
+The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/techorionai/constellation-helpdesk:0.5.0`, the database `helpdesk`, and the Valkey user `helpdesk`. It publishes its API port `8080` as `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}`. The admin port `9090` is not published.
 
 - The helpdesk is a service client, as the events service is (see "Service clients"). Make its key with `bash scripts/new-service-client.sh helpdesk events:producer`. The role `events:producer` lets the helpdesk register its event types. The helpdesk reads the private key as the Compose secret `helpdesk_client_key` from the file `HELPDESK_CLIENT_KEY_FILE`.
 - It starts after identity and events are healthy. It is ready only after it publishes its event types and its manifest to the events service. If `readyz` does not give 200, examine `HELPDESK_CLIENT_KEY_ID` and the clients file first.
@@ -364,6 +367,19 @@ The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/t
 - `HELPDESK_MCP_ALLOWED_ORIGINS` is empty by default. A request with no `Origin` header is always accepted. Server clients send no `Origin` header.
 - Bifrost settings (roadmap item R20): set the connection type to Streamable HTTP and the URL to `<HELPDESK_PUBLIC_BASE_URL>/mcp`. Set `auth_type` to `none` and `allowed_extra_headers` to `["authorization"]`. Bifrost then sends the `Authorization` header of the caller to the helpdesk. Callers must authenticate to Bifrost with its own header, for example `x-bf-vk`. Never put a Bifrost key in `Authorization`, because the key goes to the helpdesk. Only a helpdesk token with the audience `helpdesk` goes in `Authorization: Bearer <token>`.
 - The smoke test makes the client `smoke_helpdesk` with the roles `helpdesk:support_agent` and `events:reader`. It gets a token with a `private_key_jwt` assertion and creates a customer and a ticket with the REST API and with the MCP endpoint (checks M1 to M10). Then it examines the audit entry in the audit database and the event types in the event catalog.
+
+### Helpdesk UI
+
+The helpdesk image serves a web UI for support agents and viewers. The UI is at `<HELPDESK_PUBLIC_BASE_URL>/`. It logs in users through identity, with a public client and PKCE.
+
+- Set `HELPDESK_PUBLIC_BASE_URL` in `.env`. Then make the public client with the value of that variable: `bash scripts/new-public-client.sh helpdesk-ui helpdesk <HELPDESK_PUBLIC_BASE_URL>` (see "Public clients"). `compose.yaml` sets `HELPDESK_UI__CLIENT_ID` to `helpdesk-ui`. The client ID in the clients file must be the same. Do not use another ID in the command, because the UI and identity then do not match and the login fails. If you must use another ID, change `HELPDESK_UI__CLIENT_ID` in `compose.yaml` to the same value.
+- The redirect URI must be equal to `<HELPDESK_PUBLIC_BASE_URL>/auth/callback`. If you change `HELPDESK_PUBLIC_BASE_URL`, change the entry in the clients file and restart identity. Identity reads the clients file at the start only. The script refuses to add a client that exists. Delete the old `helpdesk-ui` entry from the clients file by hand and then run the script again. A loopback entry (`http://localhost:8081/auth/callback`) that stays in the clients file of a public install lets a local process on the machine of a user get a login code. Replace it, and then restart identity.
+- `IDENTITY_ISSUER` must be a URL that the browser can open. The Content Security Policy of the UI allows `connect-src` to the helpdesk origin and the origin of the issuer.
+- Give the role `helpdesk:support_agent` or `helpdesk:viewer` to a user with the operation `UserRoles_assign` of identity. A user with no helpdesk role gets `invalid_scope` at the login.
+- Open `<HELPDESK_PUBLIC_BASE_URL>/` in a browser to use the UI.
+- Routes of the helpdesk port: the API is on `/v1/` and `/v1`. The MCP endpoint is `/mcp`. The MCP metadata is at `/.well-known/oauth-protected-resource/mcp`. The UI is on `/` and on all other paths. Other paths under `/.well-known/` give 404.
+- A TLS reverse proxy must forward all paths of the `HELPDESK_PUBLIC_BASE_URL` origin to the helpdesk. If it forwards only `/v1/` and `/mcp`, the UI and `/auth/callback` do not work.
+- The smoke test examines that the helpdesk serves the UI (checks UI1 to UI3), that identity gives the CORS header to the origin of the helpdesk (UI4), that identity accepts the authorization request of the UI (UI5), and that the API and the well-known paths keep their behavior (UI6 to UI8). It does not run a browser. The browser tests of the helpdesk repository run the login.
 
 ## Email service
 
@@ -706,7 +722,7 @@ bash scripts/new-service-client.sh [--secrets-dir DIR] [--clients-file FILE] [--
 - A role has the form `<app>:<role>`, for example `events:producer`.
 - The script makes an EC P-256 private key (PKCS #8 PEM) as `<secrets dir>/<svc>-client-key.pem` with the mode `0400`. It does not overwrite a key file. The default key ID is `<svc>-1`. `--kid` sets another ID.
 - The script computes the public JWK and adds the client entry to the clients file. The default clients file is `./secrets/identity-clients.yaml`. `--clients-file` sets another path. The script does not read `.env`. If `IDENTITY_CLIENTS_PATH` has another value, give the same path with `--clients-file`.
-- The clients file can be in one of three forms: no file, a file with the line `clients: []`, or a file with the line `clients:` and block list entries that start with `  - id: `. The script refuses each other form, for example a flow list, and changes nothing. It refuses a client `id` that exists. The script writes a temporary file in the same folder and renames it, so the change is atomic. The mode of the clients file is `0644`. The file has public keys only.
+- The rules of the clients file are in `scripts/lib/clients-file.sh`. The clients file can be in one of three forms: no file, a file with the line `clients: []`, or a file with the line `clients:` and block list entries that start with `  - id: `. The script refuses each other form, for example a flow list, and changes nothing. It refuses a client `id` that exists. The script writes a temporary file in the same folder and renames it, so the change is atomic. The mode of the clients file is `0644`. The file has public keys only.
 - Run the script before `docker compose up -d`. Compose mounts the clients file with `create_host_path: false`. If the file does not exist, Docker refuses the mount and makes no directory. Docker Desktop on Windows can make a directory at the missing path and ignore this option. Identity then stops with the error "is a directory". Remove the directory and run the script.
 - The script prints the next steps. They are the key owner, the two variables of the service in `.env` (`<SVC>_CLIENT_KEY_FILE` and `<SVC>_CLIENT_KEY_ID`), and a restart of identity.
 
@@ -720,6 +736,33 @@ Rotation of a key:
 4. Delete the old key entry from the clients file. Restart identity.
 
 Backup: keep a copy of the folder `secrets/`. It has the master key of identity, the client keys, and the clients file.
+
+## Public clients
+
+A browser app that logs in a person needs a public client in the clients file of identity. A public client has no key and no roles. The script `scripts/new-public-client.sh` adds the entry.
+
+```sh
+bash scripts/new-public-client.sh [--clients-file FILE] <id> <app> <base-url>
+```
+
+- `<id>` is the client ID, for example `helpdesk-ui`. `<app>` is the app name, for example `helpdesk`. `<base-url>` is the public base URL of the app.
+- The script adds this entry. The redirect URI is the only URI that identity accepts for the login. The match is exact.
+
+  ```yaml
+    - id: helpdesk-ui
+      app: helpdesk
+      type: public
+      name: helpdesk UI
+      redirect_uris:
+        - http://localhost:8081/auth/callback
+      post_logout_redirect_uris:
+        - http://localhost:8081/
+  ```
+
+- The base URL has the same rule as `HELPDESK_PUBLIC_BASE_URL`: `http` or `https`, a host, an optional port, no path, no `/` at the end, no query, and no user info. The script accepts an `http` URL for `localhost`, `127.0.0.1`, and `[::1]` only.
+- The script uses the rules of the clients file of "Service clients" (`scripts/lib/clients-file.sh`): the 3 forms of the file, a refusal of an ID that exists, an atomic write, and the mode `0644`. The default clients file is `./secrets/identity-clients.yaml`.
+- Identity uses the origins of the redirect URIs of the enabled public clients as the CORS origins of `/oauth/token`, `/oauth/revoke`, and `/oauth/userinfo`.
+- Run the script before `docker compose up -d`, or restart identity after it.
 
 ## Provisioning
 
@@ -952,6 +995,7 @@ Run the tests from the repository root. They need Docker.
 bash scripts/check-compose.sh        # Static checks. No container runs.
 bash tests/check-compose-cases.sh    # Negative cases of the static checks.
 bash tests/new-service-client-cases.sh  # Tests of scripts/new-service-client.sh. Needs openssl, no Docker.
+bash tests/new-public-client-cases.sh   # Tests of scripts/new-public-client.sh. No Docker.
 bash scripts/smoke-test.sh           # Live containers. Takes some minutes.
 ```
 
@@ -1031,6 +1075,20 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade to the helpdesk UI
+
+This release changes the helpdesk image from `0.3.1` to `0.5.0`. The new image serves a web UI. It adds the variable `HELPDESK_UI__CLIENT_ID`, which `compose.yaml` sets to `helpdesk-ui`. Do these steps in this order:
+
+1. Get the files of the new release.
+2. Make the public client of the UI with the value of `HELPDESK_PUBLIC_BASE_URL` from `.env`: `bash scripts/new-public-client.sh helpdesk-ui helpdesk <HELPDESK_PUBLIC_BASE_URL>`. If the clients file has an old `helpdesk-ui` entry with a different URL (for example a loopback URL), delete that entry first. The script prints a warning for a loopback URL.
+3. Run `docker compose up -d`. Identity restarts and reads the new client. The helpdesk starts with the new image.
+4. Open `<HELPDESK_PUBLIC_BASE_URL>/` in a browser. If you use a reverse proxy, make sure that it forwards all paths (see "Helpdesk UI").
+
+### Roll back to the previous release
+
+1. Get the files of the previous release. Run `docker compose up -d`. The helpdesk image `0.3.1` ignores the variable `HELPDESK_UI__CLIENT_ID`.
+2. The public client stays in the clients file. Identity does not need it to start. Delete the entry by hand if you do not need it.
 
 ## Upgrade from v0.15.x to v0.16.0
 
