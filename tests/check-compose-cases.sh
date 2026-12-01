@@ -442,6 +442,27 @@ done
 rm -rf "$tmp"
 tmp=""
 
+# Plan 023 U3: check 6 fails if a provisioning script accepts the name backup. The test removes the
+# name from the reserved names of a copy of postgres.sh and runs the check with that folder.
+tmp="$(mktemp -d)"
+cp -R "$repo_root/provision/." "$tmp"/
+sed -i 's/ | backup | / | /' "$tmp/postgres.sh"
+u3_out="$(CHECK_COMPOSE_PROVISION_DIR="$tmp" bash "$repo_root/scripts/check-compose.sh" 2>&1)"
+u3_code=$?
+u3_ok=1
+# The script valkey.sh also refuses the name for other reasons (the reader of the audit streams), so only postgres.sh is a test.
+if ! printf '%s\n' "$u3_out" | grep -qF "ERROR: provision-names: postgres.sh accepts backup"; then
+  echo "FAIL: 023-U3: check 6 does not fail for postgres.sh with no reserved name backup"
+  u3_ok=0
+fi
+if [ "$u3_code" -ne 1 ]; then
+  echo "FAIL: 023-U3: expected exit code 1, got $u3_code"
+  u3_ok=0
+fi
+[ "$u3_ok" -eq 1 ] && echo "ok: 023-U3: a script that accepts the name backup fails check 6" || failed=1
+rm -rf "$tmp"
+tmp=""
+
 if [ "$failed" -ne 0 ]; then
   exit 1
 fi

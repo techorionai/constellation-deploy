@@ -1,0 +1,1 @@
+ERROR: backup-grace: stop_grace_period of backup is shorter than stopTimeout of config/backup.yaml

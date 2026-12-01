@@ -5,11 +5,14 @@
 #
 # The folder has the default ".". Checks 1 to 5, check 7, and checks 9 to 11 use the files in the folder.
 # Checks 6 and 8 use the scripts of this repository.
-# Check 10: no AWS credential in compose.yaml, compose.ses.yaml, or .env.example.
+# Check 10: no AWS credential in a compose*.yaml file, .env.example, or config/backup-s3.yaml.
 # Check 11: docker compose config works for each email provider with only the variables of that provider.
 # Check 12: the network "alerts" has exactly Grafana and the pager, and Grafana is not on the network "services".
 # Check 13: the network "pager-webhooks" is internal and has exactly the pager and the webhook receiver.
 # Check 14: PAGER_DATABASE__MAX_CONNS is 10 + PAGER_WORKER__CONCURRENCY (default 4) or more.
+# Check 15: the backup job. The restore service uses the image of the backup service. Both config files have
+# "discover: true". The stop_grace_period is equal to or longer than schedule.stopTimeout. docker compose config
+# works for the 4 combinations of the backup override files. The restore from S3 mounts config/backup-s3.yaml.
 # Each failed check prints "ERROR: <check>: <file or value>". The exit code is 1.
 set -u
 
@@ -133,7 +136,7 @@ fi
 
 # 5. Each password, secret, token, and key in .env.example is a placeholder.
 # The variable name has the word PASSWORD, SECRET, TOKEN, or KEY between underscores.
-# 19 exact names hold no secret: IDENTITY_MASTER_KEY_FILE, EVENTS_CLIENT_KEY_FILE, AUDIT_CLIENT_KEY_FILE, HELPDESK_CLIENT_KEY_FILE,
+# 21 exact names hold no secret (BACKUP_S3_ACCESS_KEY_ID_FILE and BACKUP_S3_SECRET_ACCESS_KEY_FILE are paths): IDENTITY_MASTER_KEY_FILE, EVENTS_CLIENT_KEY_FILE, AUDIT_CLIENT_KEY_FILE, HELPDESK_CLIENT_KEY_FILE,
 # EMAIL_CLIENT_KEY_FILE, EMAIL_SECRETS_MASTER_KEY_FILE, and EVENTS_SECRETS_MASTER_KEY_FILE (paths), IDENTITY_MASTER_KEY_ID, EVENTS_CLIENT_KEY_ID,
 # AUDIT_CLIENT_KEY_ID, HELPDESK_CLIENT_KEY_ID, EMAIL_CLIENT_KEY_ID, EMAIL_SECRETS_MASTER_KEY_ID, and
 # EVENTS_SECRETS_MASTER_KEY_ID (identifiers). PAGER_CLIENT_KEY_FILE and PAGER_GRAFANA_TOKEN_FILE (paths) and PAGER_CLIENT_KEY_ID (identifier) are also exempt. So are PAGER_SECRETS_MASTER_KEY_FILE (path) and PAGER_SECRETS_MASTER_KEY_ID (identifier). They can have any value. No other name is exempt.
@@ -143,7 +146,7 @@ if [ -f "$example_file" ]; then
     name="${line%%=*}"
     value="${line#*=}"
     case "$name" in
-      IDENTITY_MASTER_KEY_FILE | IDENTITY_MASTER_KEY_ID | EVENTS_CLIENT_KEY_FILE | EVENTS_CLIENT_KEY_ID | AUDIT_CLIENT_KEY_FILE | AUDIT_CLIENT_KEY_ID | HELPDESK_CLIENT_KEY_FILE | HELPDESK_CLIENT_KEY_ID | EMAIL_CLIENT_KEY_FILE | EMAIL_CLIENT_KEY_ID | EMAIL_SECRETS_MASTER_KEY_FILE | EMAIL_SECRETS_MASTER_KEY_ID | EVENTS_SECRETS_MASTER_KEY_FILE | EVENTS_SECRETS_MASTER_KEY_ID | PAGER_CLIENT_KEY_FILE | PAGER_CLIENT_KEY_ID | PAGER_GRAFANA_TOKEN_FILE | PAGER_SECRETS_MASTER_KEY_FILE | PAGER_SECRETS_MASTER_KEY_ID) continue ;;
+      IDENTITY_MASTER_KEY_FILE | IDENTITY_MASTER_KEY_ID | EVENTS_CLIENT_KEY_FILE | EVENTS_CLIENT_KEY_ID | AUDIT_CLIENT_KEY_FILE | AUDIT_CLIENT_KEY_ID | HELPDESK_CLIENT_KEY_FILE | HELPDESK_CLIENT_KEY_ID | EMAIL_CLIENT_KEY_FILE | EMAIL_CLIENT_KEY_ID | EMAIL_SECRETS_MASTER_KEY_FILE | EMAIL_SECRETS_MASTER_KEY_ID | EVENTS_SECRETS_MASTER_KEY_FILE | EVENTS_SECRETS_MASTER_KEY_ID | PAGER_CLIENT_KEY_FILE | PAGER_CLIENT_KEY_ID | PAGER_GRAFANA_TOKEN_FILE | PAGER_SECRETS_MASTER_KEY_FILE | PAGER_SECRETS_MASTER_KEY_ID | BACKUP_S3_ACCESS_KEY_ID_FILE | BACKUP_S3_SECRET_ACCESS_KEY_FILE) continue ;;
     esac
     if [ "$value" != "change-me" ]; then
       fail example-secret "$name"
@@ -152,10 +155,12 @@ if [ -f "$example_file" ]; then
 fi
 
 # 6. The provisioning scripts reject bad service names.
-bad_names=(Bad-Name postgres template0 template1 public default pg_monitor 'a;drop'
+bad_names=(Bad-Name postgres template0 template1 public default backup pg_monitor 'a;drop'
   aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 'identity,default' 'identity,')
+# The variable CHECK_COMPOSE_PROVISION_DIR is for tests/check-compose-cases.sh. It gives a folder with changed scripts.
+provision_dir="${CHECK_COMPOSE_PROVISION_DIR:-$repo_root/provision}"
 for script in postgres valkey; do
-  path="$repo_root/provision/$script.sh"
+  path="$provision_dir/$script.sh"
   for name in "${bad_names[@]}"; do
     if sh "$path" --check-names "$name" >/dev/null 2>&1; then
       fail provision-names "$script.sh accepts $name"
@@ -283,9 +288,14 @@ if [ -f "$compose_file" ]; then
   done
 fi
 
-# 10. No AWS credential is in compose.yaml, compose.ses.yaml, or .env.example, also not in a comment line. The default
-# AWS credential chain reads these variables from the environment. A value in a file is plain text.
-for file in "$compose_file" "$ses_file" "$example_file"; do
+# 10. No AWS credential is in a compose*.yaml file of the folder, .env.example, or config/backup-s3.yaml, also not in a
+# comment line. The default AWS credential chain reads these variables from the environment. A value in a file is plain text.
+aws_files=()
+for file in "$folder"/compose*.yaml; do
+  aws_files+=("$file")
+done
+aws_files+=("$example_file" "$folder/config/backup-s3.yaml")
+for file in "${aws_files[@]}"; do
   [ -f "$file" ] || continue
   for aws_var in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE; do
     if grep -qw "$aws_var" "$file"; then
@@ -405,6 +415,100 @@ if [ -f "$compose_file" ] && grep -qE '^  pager:' "$compose_file"; then
       fi
       ;;
   esac
+fi
+
+# 15. The backup job. The check runs if compose.yaml has a service "backup".
+# The value of a field of a service. Arguments: file, service, field. The field has the indent of 4 spaces.
+service_field() {
+  tr -d '\r' < "$1" | awk -v svc="$2" -v field="$3" '
+    /^[a-z]/ { top = $0; sub(/:.*/, "", top); next }
+    top != "services" { next }
+    /^  [a-z][a-z0-9_-]*:/ { cur = $0; sub(/^  /, "", cur); sub(/:.*/, "", cur); next }
+    cur == svc && $0 ~ "^    " field ":" {
+      v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); sub(/[[:space:]]*#.*/, "", v); gsub(/["\047]/, "", v)
+      print v; exit
+    }
+  '
+}
+
+# Seconds of a duration such as 31m, 1h30m, or 90s. An invalid value gives an empty text.
+to_seconds() {
+  local rest="$1" total=0 num unit
+  [ -n "$rest" ] || return 0
+  while [ -n "$rest" ]; do
+    if [[ "$rest" =~ ^([0-9]+)([hms])(.*)$ ]]; then
+      num="${BASH_REMATCH[1]}"
+      unit="${BASH_REMATCH[2]}"
+      rest="${BASH_REMATCH[3]}"
+      case "$unit" in
+        h) total=$((total + num * 3600)) ;;
+        m) total=$((total + num * 60)) ;;
+        s) total=$((total + num)) ;;
+      esac
+    else
+      return 0
+    fi
+  done
+  echo "$total"
+}
+
+if [ -f "$compose_file" ] && grep -qE '^  backup:' "$compose_file"; then
+  restore_file="$folder/compose.backup-restore.yaml"
+  restore_s3_file="$folder/compose.backup-restore-s3.yaml"
+  backup_image="$(service_field "$compose_file" backup image)"
+  if [ -f "$restore_file" ]; then
+    restore_image="$(service_field "$restore_file" backup-restore image)"
+    if [ "$backup_image" != "$restore_image" ]; then
+      fail backup-image "backup-restore uses $restore_image and backup uses $backup_image"
+    fi
+  else
+    fail backup-image "compose.backup-restore.yaml"
+  fi
+  grace_seconds="$(to_seconds "$(service_field "$compose_file" backup stop_grace_period)")"
+  for config_name in backup backup-s3; do
+    config_file="$folder/config/$config_name.yaml"
+    if [ ! -f "$config_file" ]; then
+      fail backup-config "config/$config_name.yaml"
+      continue
+    fi
+    if ! tr -d '\r' < "$config_file" | grep -qE '^discover:[[:space:]]*true[[:space:]]*(#.*)?$'; then
+      fail backup-discover "config/$config_name.yaml does not have discover: true"
+    fi
+    stop_value="$(tr -d '\r' < "$config_file" | sed -nE 's/^  stopTimeout:[[:space:]]*([^[:space:]#]+).*/\1/p' | head -n 1)"
+    stop_seconds="$(to_seconds "$stop_value")"
+    if [ -z "$grace_seconds" ] || [ -z "$stop_seconds" ]; then
+      fail backup-grace "stop_grace_period or stopTimeout of config/$config_name.yaml is not a duration"
+    elif [ "$grace_seconds" -lt "$stop_seconds" ]; then
+      fail backup-grace "stop_grace_period of backup is shorter than stopTimeout of config/$config_name.yaml"
+    fi
+  done
+  # The restore from S3 reads the S3 config and not the local config.
+  if [ -f "$restore_s3_file" ]; then
+    if ! tr -d '\r' < "$restore_s3_file" | grep -q 'config/backup-s3\.yaml' \
+      || tr -d '\r' < "$restore_s3_file" | grep -qE 'config/backup\.yaml'; then
+      fail backup-restore-s3 "backup-restore must mount config/backup-s3.yaml in compose.backup-restore-s3.yaml"
+    fi
+  else
+    fail backup-restore-s3 "compose.backup-restore-s3.yaml"
+  fi
+  # docker compose config works for the 4 combinations. The key and identity files need only a path here.
+  if [ -f "$example_file" ]; then
+    backup_config() {
+      # $1 = label. The other arguments are the "-f" options of docker compose.
+      local label="$1"
+      shift
+      if ! (cd "$folder" && CONSTELLATION_ENV_FILE=.env.example BACKUP_AGE_IDENTITY_FILE=./k \
+        BACKUP_S3_BUCKET=bucket BACKUP_S3_ACCESS_KEY_ID_FILE=./k BACKUP_S3_SECRET_ACCESS_KEY_FILE=./k \
+        docker compose --env-file .env.example "$@" --profile '*' config --quiet >/dev/null 2>&1); then
+        fail backup-config "docker compose config fails for $label"
+      fi
+    }
+    backup_config "compose.yaml" -f compose.yaml
+    backup_config "compose.backup-restore.yaml" -f compose.yaml -f compose.backup-restore.yaml
+    backup_config "compose.backup-s3.yaml" -f compose.yaml -f compose.backup-s3.yaml
+    backup_config "the restore from S3" -f compose.yaml -f compose.backup-s3.yaml -f compose.backup-restore.yaml \
+      -f compose.backup-restore-s3.yaml
+  fi
 fi
 
 if [ "$failed" -ne 0 ]; then

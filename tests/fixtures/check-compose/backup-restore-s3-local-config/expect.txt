@@ -1,0 +1,1 @@
+ERROR: backup-restore-s3: backup-restore must mount config/backup-s3.yaml in compose.backup-restore-s3.yaml
