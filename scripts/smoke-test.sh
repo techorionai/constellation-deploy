@@ -2709,6 +2709,12 @@ receiver_requests_path() {
     jq -c --arg p "$1" 'select(.path == $p)' 2>/dev/null
 }
 
+# The number of different webhook-id values of the requests on one receiver path. A retry of the pager
+# repeats the same webhook-id, so a retry does not change this number. Argument: the path.
+receiver_unique_ids() {
+  receiver_requests_path "$1" | jq -r '.headers["webhook-id"] // empty' 2>/dev/null | sort -u | grep -c . | tr -d ' '
+}
+
 # A token of the client smoke_pager_admin with the channel scopes and the scope to read alerts.
 pager_admin_token() {
   client_token smoke_pager_admin pager "pager:channel:write pager:channel:read pager:alert:read"
@@ -2753,15 +2759,24 @@ test_pager_outputs_healthy() {
 # 022-S2: the email admin makes the sender rule of the app pager. The pager admin makes an email channel, a generic
 # webhook channel, and a Slack webhook channel. No response has the URL. The generic response has a signing secret.
 test_pager_channels_create() {
-  local etoken ptoken out status domain body name
+  local etoken ptoken out status from domain body name
   require_jq || return 1
   etoken="$(client_token smoke_email_admin email "email:sender:write")" || { echo "$etoken"; return 1; }
-  domain="$(pager_from)"
-  domain="${domain#*@}"
+  from="$(pager_from)"
+  domain="${from#*@}"
+  # The rule is of the kind address, not domain. The pager can send from one address only.
   out="$(net_http email 8080 POST /v1/sender-rules "$etoken" application/json \
-    "{\"app\":\"pager\",\"kind\":\"domain\",\"value\":\"$domain\"}")"
+    "{\"app\":\"pager\",\"kind\":\"address\",\"value\":\"$from\"}")"
   status="$(printf '%s\n' "$out" | http_status_of)"
   [ "$status" = "201" ] || { echo "POST /v1/sender-rules gave status $status"; return 1; }
+  # Exploit check of R8: another address of the same domain must be refused for the pager.
+  ptoken="$(client_token pager email "email:message:send")" || { echo "$ptoken"; return 1; }
+  out="$(net_http email 8080 POST /v1/messages "$ptoken" application/json \
+    "{\"from\":\"ceo@$domain\",\"to\":[\"to@smoke.example\"],\"content\":{\"subject\":\"Not allowed\",\"text\":\"x\"}}")"
+  if [ "$(printf '%s\n' "$out" | http_status_of)" != "422" ] || ! printf '%s' "$out" | grep -qF 'sender_not_allowed'; then
+    echo "the pager sent from another address of the domain: $out"
+    return 1
+  fi
   ptoken="$(pager_admin_token)" || { echo "$ptoken"; return 1; }
   for name in email generic slack; do
     case "$name" in
@@ -2772,8 +2787,8 @@ test_pager_channels_create() {
     out="$(net_http pager 8080 POST /v1/notification-channels "$ptoken" application/json "$body")"
     status="$(printf '%s\n' "$out" | http_status_of)"
     [ "$status" = "201" ] || { echo "the create of the $name channel gave status $status"; return 1; }
-    if printf '%s' "$out" | grep -qF '/pager/'; then
-      echo "the response of the $name channel has the receiver URL path"
+    if printf '%s' "$out" | grep -qF -e '/pager/' -e 'webhook-receiver' -e 'oncall@smoke.example'; then
+      echo "the response of the $name channel has the receiver URL, host, or address"
       return 1
     fi
     printf '%s\n' "$(printf '%s\n' "$out" | http_body_of | jq -r '(.channel.id // .id)')" >"$key_dir/pager-channel-$name-id"
@@ -2819,7 +2834,7 @@ test_pager_notify_triggered() {
     fi
     sleep 3
   done
-  [ "$(receiver_requests_path /pager/generic | wc -l | tr -d ' ')" = "1" ] || { echo "/pager/generic has more than one request"; return 1; }
+  [ "$(receiver_unique_ids /pager/generic)" = "1" ] || { echo "/pager/generic has more than one different webhook-id"; return 1; }
   wid="$(printf '%s' "$line" | jq -r '.headers["webhook-id"]')"
   wts="$(printf '%s' "$line" | jq -r '.headers["webhook-timestamp"]')"
   wsig="$(printf '%s' "$line" | jq -r '.headers["webhook-signature"]')"
@@ -2877,9 +2892,9 @@ test_pager_notify_resolved() {
   [ "$status" = "200" ] || { echo "the resolve gave status $status"; return 1; }
   end=$((SECONDS + 60))
   until [ "$(mailpit_pager_count "$summary")" = "2" ] &&
-    [ "$(receiver_requests_path /pager/generic | wc -l | tr -d ' ')" = "2" ]; do
+    [ "$(receiver_unique_ids /pager/generic)" = "2" ]; do
     if [ "$SECONDS" -ge "$end" ]; then
-      echo "after the resolve, Mailpit has $(mailpit_pager_count "$summary") emails and /pager/generic has $(receiver_requests_path /pager/generic | wc -l | tr -d ' ') requests, not 2 and 2"
+      echo "after the resolve, Mailpit has $(mailpit_pager_count "$summary") emails and /pager/generic has $(receiver_unique_ids /pager/generic) different webhook-id values, not 2 and 2"
       dc logs --tail 20 pager
       return 1
     fi

@@ -99,7 +99,7 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | `PAGER_SECRETS_MASTER_KEY_FILE`, `PAGER_SECRETS_MASTER_KEY_ID` | none | Path of the master key file of the pager on the host, and the ID of the key. The ID is not a secret. See "Master key and channels". |
 | `PAGER_EMAIL_FROM` | `pager@example.com` | The sender address of the pager emails. An email admin must make a sender rule for it. See "Email channels". |
 | `PAGER_WEBHOOKS_ALLOW_PRIVATE_TARGETS`, `PAGER_WEBHOOKS_ALLOW_INSECURE_HTTP` | `false`, `false` | Let a webhook channel point to a private address or to an `http` URL. For a local install and for tests only. See "Webhook channels". |
-| `PAGER_WEBHOOKS_ALLOWED_CIDRS`, `PAGER_WEBHOOKS_TIMEOUT` | empty, `10s` | CIDR list of private prefixes that channels can reach, and the time limit of one send to a webhook. See "Webhook channels". |
+| `PAGER_WEBHOOKS_ALLOWED_CIDRS`, `PAGER_WEBHOOKS_TIMEOUT` | empty, `10s` | CIDR list of private prefixes that channels can reach, and the time limit of one send to a webhook. Do not put the Compose subnets in the list. See "Webhook channels". |
 | `PAGER_GRAFANA_TOKEN_FILE` | none | Path of the file with the intake token of Grafana on the host. See "Pager service". |
 | `EMAIL_PROVIDER` | `smtp` | The provider of the email service: `smtp` or `ses`. See "Select the email provider". |
 | `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_TLS` | empty, `587`, `starttls` | Host, port, and TLS mode of the SMTP server. The TLS mode is `starttls`, `implicit`, or `none`. Only the provider `smtp` uses them. The host is necessary for this provider. |
@@ -599,12 +599,12 @@ On Docker Desktop, use `chmod 0444` on the file and keep the mode `0700` on the 
 
 The pager sends email through the email service at `http://email:8080`. `compose.yaml` sets `PAGER_EMAIL__URL` and `PAGER_EMAIL__ALLOW_INSECURE_HTTP`, as for the other internal clients. The pager does not start without `PAGER_EMAIL__URL` and `PAGER_EMAIL__FROM`. `PAGER_EMAIL__FROM` comes from `PAGER_EMAIL_FROM` in `.env`. The default is `pager@example.com`. The domain `example.com` cannot send real mail, so set your own address.
 
-The install makes no sender rule. A sender rule allows a real address, so an email admin makes it. Without the rule, each email send fails with `permanent_rejection` and the kind `sender_not_allowed`. Make the rule for the app `pager` and the domain of `PAGER_EMAIL_FROM` with a token of the email service that has the scope `email:sender:write`. The example uses the domain `example.com`:
+The install makes no sender rule. A sender rule allows a real address, so an email admin makes it. Without the rule, each email send fails with `permanent_rejection` and the kind `sender_not_allowed`. Make the rule for the app `pager` and the address `PAGER_EMAIL_FROM` with a token of the email service that has the scope `email:sender:write`. The pager sends from one address only, so the rule has the kind `address`. Do not use the kind `domain` for the pager. With a `domain` rule, a pager token can send email from all addresses of the domain. The example uses the address `pager@example.com`:
 
 ```sh
 curl -fsS -X POST http://<email host>:8080/v1/sender-rules \
   -H "Authorization: Bearer $EMAIL_ADMIN_TOKEN" -H "Content-Type: application/json" \
-  -d '{"app":"pager","kind":"domain","value":"example.com"}'
+  -d '{"app":"pager","kind":"address","value":"pager@example.com"}'
 ```
 
 The email service has no published port in the default install. Use a port forward, or run the call from a container in the network `services`. The pager client also needs the role `email:sender` in `secrets/identity-clients.yaml`. Without it, each email send fails with the kind `denied`.
@@ -617,7 +617,7 @@ A webhook channel sends the alert changes to a receiver URL. The pager checks th
 | ------------------ | ------- | ------- |
 | `PAGER_WEBHOOKS_ALLOW_PRIVATE_TARGETS` | `false` | `true` lets a channel point to a private address. A channel can then reach the services on the network. Use it for a local install only. |
 | `PAGER_WEBHOOKS_ALLOW_INSECURE_HTTP` | `false` | `true` lets a channel have an `http` URL. Use it for a local install and for tests only. |
-| `PAGER_WEBHOOKS_ALLOWED_CIDRS` | empty | CIDR list of private prefixes that channels can reach. A metadata address is never allowed. |
+| `PAGER_WEBHOOKS_ALLOWED_CIDRS` | empty | CIDR list of private prefixes that channels can reach. A metadata address is never allowed. Do not include the subnets of the Compose networks, for example `172.16.0.0/12` or `192.168.0.0/16`. Use the smallest prefix, for example a /32 of the receiver. A broad range lets a `pager:admin` token send blind requests to `postgres`, `valkey`, `identity`, `email`, and the other services. |
 | `PAGER_WEBHOOKS_TIMEOUT` | `10s` | The time limit of one send. From 1 s to 60 s. |
 
 No setting allows a metadata address. Keep the defaults in production. The webhook URL of Slack, Teams, and Discord has a token in its path. The pager keeps it in the secrets store, and no response and no log has it.
@@ -937,7 +937,7 @@ The release `v0.15.0` changes the pager image from `0.1.0` to `0.2.0`. The new i
 3. Add `email:sender` to the `roles` of the entry `pager` in `secrets/identity-clients.yaml`. Do not run `scripts/new-service-client.sh` for the existing client, because the script stops if the client exists.
 4. Get the files of the release `v0.15.0`. Restart identity so that it reads the new role: `docker compose up -d identity`. Identity reads the clients file only at the start.
 5. Run `docker compose pull` and `docker compose up -d`. The pager runs its migration `0003`. It adds tables and 2 columns of `alert_activities`.
-6. Make the sender rule of the app `pager` for the domain of `PAGER_EMAIL_FROM` with a token of the email service (see "Email channels"). Without the rule, each email send fails with `permanent_rejection`.
+6. Make the sender rule of the app `pager` and the kind `address` for the value of `PAGER_EMAIL_FROM` (not a `domain` rule) with a token of the email service (see "Email channels"). Without the rule, each email send fails with `permanent_rejection`.
 7. Make the notification channels with a token of the role `pager:admin` (see "Webhook channels").
 
 ### Roll back to v0.14.x
