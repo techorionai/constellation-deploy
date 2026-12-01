@@ -579,7 +579,7 @@ services:
   # The pager service. It has no published port. Grafana sends alerts to it on the network "alerts".
   pager:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-pager:0.1.0
+    image: ghcr.io/techorionai/constellation-pager:0.2.0
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -598,7 +598,9 @@ services:
     environment: &pager-environment
       PAGER_DATABASE__URL: postgres://pager:${PAGER_DB_PASSWORD_URLENCODED:?Set PAGER_DB_PASSWORD_URLENCODED}@postgres:5432/pager?sslmode=disable
       PAGER_DATABASE__NAME: pager
-      PAGER_DATABASE__MAX_CONNS: "10"  # <base> + <workers>
+      # 10 (the image default) + 4 (PAGER_WORKER__CONCURRENCY default). A change of the concurrency
+      # needs a change of this value.
+      PAGER_DATABASE__MAX_CONNS: "14"
       PAGER_VALKEY__ADDRESS: valkey:6379
       PAGER_VALKEY__USERNAME: pager
       PAGER_VALKEY__PASSWORD: ${PAGER_VALKEY_PASSWORD:?Set PAGER_VALKEY_PASSWORD in the env file}
@@ -624,18 +626,36 @@ services:
       PAGER_AUTH__INTROSPECT__ALLOW_INSECURE_HTTP: "true"
       # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/compose.md.
       PAGER_RETENTION__AUDIT_STREAM__PERIOD: ${AUDIT_STREAM_RETENTION:-24h}
+      # The email service client. The pager sends email with its own token (role email:sender).
+      PAGER_EMAIL__URL: http://email:8080
+      PAGER_EMAIL__ALLOW_INSECURE_HTTP: "true"
+      # An email admin must make a sender rule of the app pager for this address. See docs/compose.md.
+      PAGER_EMAIL__FROM: ${PAGER_EMAIL_FROM:-pager@example.com}
+      # The master key of the secrets store. It wraps the URL and the signing secret of each channel.
+      # The key is the Compose secret pager_secrets_master_key. The key ID is not a secret.
+      PAGER_SECRETS__MASTER_KEY_FILE: /run/secrets/pager_secrets_master_key
+      PAGER_SECRETS__MASTER_KEY_ID: ${PAGER_SECRETS_MASTER_KEY_ID:?Set PAGER_SECRETS_MASTER_KEY_ID in the env file}
+      # The address policy of the webhook channels. The defaults refuse private targets and HTTP.
+      # No setting allows a metadata address. See docs/compose.md before you change a value.
+      PAGER_WEBHOOKS__ALLOW_PRIVATE_TARGETS: ${PAGER_WEBHOOKS_ALLOW_PRIVATE_TARGETS:-false}
+      PAGER_WEBHOOKS__ALLOW_INSECURE_HTTP: ${PAGER_WEBHOOKS_ALLOW_INSECURE_HTTP:-false}
+      PAGER_WEBHOOKS__ALLOWED_CIDRS: ${PAGER_WEBHOOKS_ALLOWED_CIDRS:-}
+      PAGER_WEBHOOKS__TIMEOUT: ${PAGER_WEBHOOKS_TIMEOUT:-10s}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     secrets:
       - pager_client_key
+      - pager_secrets_master_key
     healthcheck:
       test: ["CMD", "/pager", "healthcheck"]
       interval: 10s
       timeout: 3s
       retries: 6
       start_period: 30s
+    # The network "pager-webhooks" is for the smoke test. It has only the pager and the receiver.
     networks:
       - services
       - alerts
+      - pager-webhooks
 
   # One-shot job. It imports the intake token of Grafana into the pager database before the
   # pager and Grafana start. The command is idempotent. It runs the migrations first, so it has
@@ -643,7 +663,7 @@ services:
   # uses the environment of the pager and its client key secret (see docs/compose.md).
   pager-import-grafana-source:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-pager:0.1.0
+    image: ghcr.io/techorionai/constellation-pager:0.2.0
     restart: "no"
     read_only: true
     command:
@@ -662,6 +682,7 @@ services:
     secrets:
       - pager_client_key
       - pager_grafana_token
+      - pager_secrets_master_key
     networks:
       - services
 
@@ -709,10 +730,12 @@ services:
       - /tmp
     networks:
       - webhooks
+      - pager-webhooks
 
-# Five networks. The network "mail" has only the email service and Mailpit.
+# Six networks. The network "mail" has only the email service and Mailpit.
 # The network "alerts" has only Grafana and the pager.
 # The network "webhooks" is internal. It has only the events service and the webhook receiver.
+# The network "pager-webhooks" is internal. It has only the pager and the webhook receiver.
 # Only the collector is on both "services" and "observability".
 # A business service joins "services". It cannot reach Loki, Tempo, or Prometheus.
 networks:
@@ -723,9 +746,11 @@ networks:
     internal: true
   webhooks:
     internal: true
+  pager-webhooks:
+    internal: true
 
 # The master key file of identity, the client keys of the events, audit, helpdesk, email, and pager services, the intake
-# token of Grafana for the pager, and the master key files of the email and events services.
+# token of Grafana for the pager, and the master key files of the email, events, and pager services.
 # A file keeps its owner and mode (see docs/compose.md).
 secrets:
   identity_master_key:
@@ -746,6 +771,8 @@ secrets:
     file: ${PAGER_CLIENT_KEY_FILE:?Set PAGER_CLIENT_KEY_FILE in the env file}
   pager_grafana_token:
     file: ${PAGER_GRAFANA_TOKEN_FILE:?Set PAGER_GRAFANA_TOKEN_FILE in the env file}
+  pager_secrets_master_key:
+    file: ${PAGER_SECRETS_MASTER_KEY_FILE:?Set PAGER_SECRETS_MASTER_KEY_FILE in the env file}
 
 volumes:
   postgres-data:
