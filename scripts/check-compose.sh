@@ -8,6 +8,8 @@
 # Check 10: no AWS credential in compose.yaml, compose.ses.yaml, or .env.example.
 # Check 11: docker compose config works for each email provider with only the variables of that provider.
 # Check 12: the network "alerts" has exactly Grafana and the pager, and Grafana is not on the network "services".
+# Check 13: the network "pager-webhooks" is internal and has exactly the pager and the webhook receiver.
+# Check 14: PAGER_DATABASE__MAX_CONNS is 10 + PAGER_WORKER__CONCURRENCY (default 4) or more.
 # Each failed check prints "ERROR: <check>: <file or value>". The exit code is 1.
 set -u
 
@@ -131,17 +133,17 @@ fi
 
 # 5. Each password, secret, token, and key in .env.example is a placeholder.
 # The variable name has the word PASSWORD, SECRET, TOKEN, or KEY between underscores.
-# 17 exact names hold no secret: IDENTITY_MASTER_KEY_FILE, EVENTS_CLIENT_KEY_FILE, AUDIT_CLIENT_KEY_FILE, HELPDESK_CLIENT_KEY_FILE,
+# 19 exact names hold no secret: IDENTITY_MASTER_KEY_FILE, EVENTS_CLIENT_KEY_FILE, AUDIT_CLIENT_KEY_FILE, HELPDESK_CLIENT_KEY_FILE,
 # EMAIL_CLIENT_KEY_FILE, EMAIL_SECRETS_MASTER_KEY_FILE, and EVENTS_SECRETS_MASTER_KEY_FILE (paths), IDENTITY_MASTER_KEY_ID, EVENTS_CLIENT_KEY_ID,
 # AUDIT_CLIENT_KEY_ID, HELPDESK_CLIENT_KEY_ID, EMAIL_CLIENT_KEY_ID, EMAIL_SECRETS_MASTER_KEY_ID, and
-# EVENTS_SECRETS_MASTER_KEY_ID (identifiers). PAGER_CLIENT_KEY_FILE and PAGER_GRAFANA_TOKEN_FILE (paths) and PAGER_CLIENT_KEY_ID (identifier) are also exempt. They can have any value. No other name is exempt.
+# EVENTS_SECRETS_MASTER_KEY_ID (identifiers). PAGER_CLIENT_KEY_FILE and PAGER_GRAFANA_TOKEN_FILE (paths) and PAGER_CLIENT_KEY_ID (identifier) are also exempt. So are PAGER_SECRETS_MASTER_KEY_FILE (path) and PAGER_SECRETS_MASTER_KEY_ID (identifier). They can have any value. No other name is exempt.
 secret_re='^([A-Za-z0-9_]*_)?(PASSWORD|SECRET|TOKEN|KEY)(_[A-Za-z0-9_]*)?='
 if [ -f "$example_file" ]; then
   while IFS= read -r line; do
     name="${line%%=*}"
     value="${line#*=}"
     case "$name" in
-      IDENTITY_MASTER_KEY_FILE | IDENTITY_MASTER_KEY_ID | EVENTS_CLIENT_KEY_FILE | EVENTS_CLIENT_KEY_ID | AUDIT_CLIENT_KEY_FILE | AUDIT_CLIENT_KEY_ID | HELPDESK_CLIENT_KEY_FILE | HELPDESK_CLIENT_KEY_ID | EMAIL_CLIENT_KEY_FILE | EMAIL_CLIENT_KEY_ID | EMAIL_SECRETS_MASTER_KEY_FILE | EMAIL_SECRETS_MASTER_KEY_ID | EVENTS_SECRETS_MASTER_KEY_FILE | EVENTS_SECRETS_MASTER_KEY_ID | PAGER_CLIENT_KEY_FILE | PAGER_CLIENT_KEY_ID | PAGER_GRAFANA_TOKEN_FILE) continue ;;
+      IDENTITY_MASTER_KEY_FILE | IDENTITY_MASTER_KEY_ID | EVENTS_CLIENT_KEY_FILE | EVENTS_CLIENT_KEY_ID | AUDIT_CLIENT_KEY_FILE | AUDIT_CLIENT_KEY_ID | HELPDESK_CLIENT_KEY_FILE | HELPDESK_CLIENT_KEY_ID | EMAIL_CLIENT_KEY_FILE | EMAIL_CLIENT_KEY_ID | EMAIL_SECRETS_MASTER_KEY_FILE | EMAIL_SECRETS_MASTER_KEY_ID | EVENTS_SECRETS_MASTER_KEY_FILE | EVENTS_SECRETS_MASTER_KEY_ID | PAGER_CLIENT_KEY_FILE | PAGER_CLIENT_KEY_ID | PAGER_GRAFANA_TOKEN_FILE | PAGER_SECRETS_MASTER_KEY_FILE | PAGER_SECRETS_MASTER_KEY_ID) continue ;;
     esac
     if [ "$value" != "change-me" ]; then
       fail example-secret "$name"
@@ -339,6 +341,70 @@ if [ -f "$compose_file" ] && grep -qE '^      (- )?alerts:?[[:space:]]*(\{.*\})?
   if printf '%s\n' "$memberships" | grep -qx 'grafana services'; then
     fail alerts-network "grafana is on the network services"
   fi
+fi
+
+# 13. The network "pager-webhooks" is internal and has exactly the pager and the webhook receiver.
+# The pager must not reach the events network, and the events service must not reach this network.
+# The check runs if the file has a service "pager". Then the network must exist and the two members must list it.
+# A missing network or a missing member fails the check. It reads the same forms as check 12.
+if [ -f "$compose_file" ] && grep -qE '^  pager:' "$compose_file"; then
+  pw_members="$(tr -d '\r' < "$compose_file" | awk '
+    /^[a-z]/ { top = $0; sub(/:.*/, "", top); next }
+    top != "services" { next }
+    /^  [a-z][a-z0-9_-]*:/ { svc = $0; sub(/^  /, "", svc); sub(/:.*/, "", svc); innet = 0; next }
+    /^    networks:[[:space:]]*\[/ {
+      line = $0; sub(/^    networks:[[:space:]]*\[/, "", line); sub(/\].*/, "", line)
+      n = split(line, parts, /[[:space:],]+/)
+      for (i = 1; i <= n; i++) if (parts[i] == "pager-webhooks") print svc
+      next
+    }
+    /^    networks:/ { innet = 1; next }
+    /^    [a-z]/ { innet = 0; next }
+    innet && /^      - / { net = $0; sub(/^      - /, "", net); sub(/[[:space:]]*#.*/, "", net); if (net == "pager-webhooks") print svc; next }
+    innet && /^      pager-webhooks:/ { print svc }
+  ' | sort | tr '\n' ' ')"
+  if [ "$pw_members" != "pager webhook-receiver " ]; then
+    fail pager-webhooks-network "the members of pager-webhooks are: ${pw_members:-none}"
+  fi
+  pw_internal="$(tr -d '\r' < "$compose_file" | awk '
+    /^[a-z]/ { top = $0; sub(/:.*/, "", top); next }
+    top != "networks" { next }
+    /^  [a-z][a-z0-9_-]*:/ { net = $0; sub(/^  /, "", net); sub(/:.*/, "", net); next }
+    net == "pager-webhooks" && /^    internal:[[:space:]]*true[[:space:]]*(#.*)?$/ { print "yes" }
+  ')"
+  if [ "$pw_internal" != "yes" ]; then
+    fail pager-webhooks-network "pager-webhooks is not internal: true"
+  fi
+fi
+
+# 14. The pager pool has 10 (the image default) plus PAGER_WORKER__CONCURRENCY (default 4) connections or more.
+# The check runs if the file has a service "pager". A value of the form ${VAR:-N} counts as N.
+if [ -f "$compose_file" ] && grep -qE '^  pager:' "$compose_file"; then
+  pool_values="$(tr -d '\r' < "$compose_file" | awk '
+    function num(v) {
+      sub(/[[:space:]]*#.*/, "", v); gsub(/["'"'"'[:space:]]/, "", v)
+      if (match(v, /:-[0-9]+\}/)) return substr(v, RSTART + 2, RLENGTH - 3)
+      return v
+    }
+    /^[a-z]/ { top = $0; sub(/:.*/, "", top); next }
+    top != "services" { next }
+    /^  [a-z][a-z0-9_-]*:/ { svc = $0; sub(/^  /, "", svc); sub(/:.*/, "", svc); next }
+    svc == "pager" && /^      PAGER_DATABASE__MAX_CONNS:/ { v = $0; sub(/^[^:]*:/, "", v); conns = num(v) }
+    svc == "pager" && /^      PAGER_WORKER__CONCURRENCY:/ { v = $0; sub(/^[^:]*:/, "", v); conc = num(v) }
+    END { print (conns == "" ? "none" : conns), (conc == "" ? "4" : conc) }
+  ')"
+  pool_conns="${pool_values% *}"
+  pool_conc="${pool_values#* }"
+  case "$pool_conns$pool_conc" in
+    *[!0-9]* | "")
+      fail pager-pool "PAGER_DATABASE__MAX_CONNS (${pool_conns}) or PAGER_WORKER__CONCURRENCY (${pool_conc}) is not a number"
+      ;;
+    *)
+      if [ "$pool_conns" -lt $((10 + pool_conc)) ]; then
+        fail pager-pool "PAGER_DATABASE__MAX_CONNS is $pool_conns. The minimum is 10 + PAGER_WORKER__CONCURRENCY = $((10 + pool_conc))"
+      fi
+      ;;
+  esac
 fi
 
 if [ "$failed" -ne 0 ]; then

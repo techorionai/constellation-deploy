@@ -20,13 +20,15 @@ bash scripts/new-service-client.sh events
 bash scripts/new-service-client.sh audit
 bash scripts/new-service-client.sh helpdesk events:producer
 bash scripts/new-service-client.sh email events:producer
-bash scripts/new-service-client.sh pager events:producer
+bash scripts/new-service-client.sh pager events:producer email:sender
 # Make the intake token of Grafana for the pager (see docs/compose.md).
 printf 'pgi_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\r\n')" > secrets/pager-grafana-token
 # On Linux: sudo chown 65532:0 secrets/pager-grafana-token && chmod 0440 secrets/pager-grafana-token
 # Make the master key of the email service and set EMAIL_SMTP_HOST (or select the SES provider) in .env (see docs/compose.md).
 openssl rand -base64 32 > secrets/email-master-key
-# On Linux: sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem secrets/email-master-key secrets/pager-client-key.pem
+# Make the master key of the pager (see docs/compose.md).
+openssl rand -base64 32 > secrets/pager-master-key
+# On Linux: sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem secrets/email-master-key secrets/pager-client-key.pem secrets/pager-master-key
 # Where you cannot change the owner: chmod 0444 secrets/*-client-key.pem (see docs/compose.md).
 docker compose up -d
 docker compose ps

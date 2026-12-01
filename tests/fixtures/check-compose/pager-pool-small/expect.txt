@@ -1,0 +1,1 @@
+ERROR: pager-pool: PAGER_DATABASE__MAX_CONNS is 14. The minimum is 10 + PAGER_WORKER__CONCURRENCY = 18
