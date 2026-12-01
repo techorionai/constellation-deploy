@@ -2787,10 +2787,10 @@ test_pager_channels_create() {
     out="$(net_http pager 8080 POST /v1/notification-channels "$ptoken" application/json "$body")"
     status="$(printf '%s\n' "$out" | http_status_of)"
     [ "$status" = "201" ] || { echo "the create of the $name channel gave status $status"; return 1; }
-    # An email channel shows its own addresses. A webhook channel must not show the address either.
-    if printf '%s' "$out" | grep -qF -e '/pager/' -e 'webhook-receiver' ||
+    # The response shows the host of a webhook channel (urlHost) and the addresses of an email channel. It never shows the URL.
+    if printf '%s' "$out" | grep -qF -e '/pager/' -e 'http://webhook-receiver' ||
       { [ "$name" != "email" ] && printf '%s' "$out" | grep -qF 'oncall@smoke.example'; }; then
-      echo "the response of the $name channel has the receiver URL, host, or address"
+      echo "the response of the $name channel has the receiver URL or address"
       return 1
     fi
     printf '%s\n' "$(printf '%s\n' "$out" | http_body_of | jq -r '(.channel.id // .id)')" >"$key_dir/pager-channel-$name-id"
