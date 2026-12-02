@@ -1027,6 +1027,8 @@ test_stream_after_reprovision() {
     echo "the user audit has $count selectors and $readers reader selectors, not 4 and 0"
     return 1
   fi
+  # 049-S6: the helpdesk can read events.stream:email with its group.
+  acl_allowed helpdesk XREADGROUP GROUP helpdesk c1 COUNT 1 STREAMS events.stream:email '>' || return 1
 }
 
 # I60: two bad members in audit.apps, "Bad-name" and "*". The script does not delete them, does not
@@ -1760,10 +1762,10 @@ test_helpdesk_reply() {
   status="$(printf '%s\n' "$out" | http_status_of)"
   [ "$status" = "202" ] || { echo "POST /v1/tickets/$ticket/replies gave: $out"; return 1; }
   end=$((SECONDS + 120))
-  until [ "$(mailpit_get /api/v1/messages | jq --arg n "[#$number]" --arg to "$email" \
-    '[.messages[]? | select((.Subject | contains($n)) and (any(.To[]?; .Address == $to)))] | length' 2>/dev/null)" = "1" ]; do
+  until [ "$(mailpit_get /api/v1/messages | jq --arg n "[#$number]" --arg to "$email" --arg from "$(helpdesk_from)" \
+    '[.messages[]? | select((.Subject | contains($n)) and (any(.To[]?; .Address == $to)) and .From.Address == $from)] | length' 2>/dev/null)" = "1" ]; do
     if [ "$SECONDS" -ge "$end" ]; then
-      echo "Mailpit has no email to the customer with [#$number] in the subject in 120 seconds"
+      echo "Mailpit has no email from $(helpdesk_from) to the customer with [#$number] in the subject in 120 seconds"
       dc logs --tail 20 helpdesk email
       return 1
     fi
@@ -1776,6 +1778,7 @@ test_helpdesk_reply() {
     [ "$sent" = "sent" ] && break
     if [ "$SECONDS" -ge "$end" ]; then
       echo "the reply has the delivery status '$sent', not sent, after 120 seconds"
+      echo "last response: $out"
       return 1
     fi
     sleep 2
