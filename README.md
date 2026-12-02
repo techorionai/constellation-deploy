@@ -18,7 +18,7 @@ openssl rand -base64 32 > secrets/identity-master-key
 # Make the client keys of the events, audit, helpdesk, email, and pager services and the clients file of identity.
 bash scripts/new-service-client.sh events
 bash scripts/new-service-client.sh audit
-bash scripts/new-service-client.sh helpdesk events:producer
+bash scripts/new-service-client.sh helpdesk events:producer email:sender email:inbound_reader
 bash scripts/new-service-client.sh email events:producer
 bash scripts/new-service-client.sh pager events:producer email:sender
 # Make the public client of the helpdesk UI. The UI is at HELPDESK_PUBLIC_BASE_URL.

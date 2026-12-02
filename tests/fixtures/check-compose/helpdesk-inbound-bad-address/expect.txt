@@ -1,0 +1,1 @@
+ERROR: helpdesk-inbound: HELPDESK_INBOUND_ADDRESSES has the item 'bad'

@@ -13,6 +13,9 @@
 # Check 15: the backup job. The restore service uses the image of the backup service. Both config files have
 # "discover: true". The stop_grace_period is equal to or longer than schedule.stopTimeout. docker compose config
 # works for the 4 combinations of the backup override files. The restore from S3 mounts config/backup-s3.yaml.
+# Check 16: in .env.example, HELPDESK_INBOUND_ADDRESSES is empty or a comma list of email addresses. A warning shows
+# if it is set and EMAIL_INBOUND_ENABLED is not "true". HELPDESK_INBOUND_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR is empty
+# or an integer from 1 to 1000. HELPDESK_INBOUND_MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR is empty or an integer from 1 to 100000.
 # Each failed check prints "ERROR: <check>: <file or value>". The exit code is 1.
 set -u
 
@@ -509,6 +512,40 @@ if [ -f "$compose_file" ] && grep -qE '^  backup:' "$compose_file"; then
     backup_config "the restore from S3" -f compose.yaml -f compose.backup-s3.yaml -f compose.backup-restore.yaml \
       -f compose.backup-restore-s3.yaml
   fi
+fi
+
+# 16. The helpdesk inbound settings of .env.example. A commented line counts as not set.
+example_value() {
+  # $1 = variable name. Prints the value of the last uncommented line, with no quotes and no CR.
+  tr -d '\r' < "$example_file" | awk -F= -v name="$1" '
+    $1 == name { v = substr($0, length(name) + 2); sub(/[[:space:]]*#.*/, "", v); gsub(/["\047]/, "", v); found = v }
+    END { print found }
+  '
+}
+if [ -f "$example_file" ]; then
+  inbound_addresses="$(example_value HELPDESK_INBOUND_ADDRESSES)"
+  if [ -n "$inbound_addresses" ]; then
+    address_re='^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
+    IFS=',' read -r -a address_list <<< "$inbound_addresses"
+    for address in "${address_list[@]}"; do
+      if ! [[ "$address" =~ $address_re ]]; then
+        fail helpdesk-inbound "HELPDESK_INBOUND_ADDRESSES has the item '$address'. It must be a comma list of email addresses"
+      fi
+    done
+    if [ "$(example_value EMAIL_INBOUND_ENABLED)" != "true" ]; then
+      echo "WARNING: helpdesk-inbound: HELPDESK_INBOUND_ADDRESSES is set and EMAIL_INBOUND_ENABLED is not true. The helpdesk gets no inbound email"
+    fi
+  fi
+  for limit_pair in "HELPDESK_INBOUND_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR:1000" "HELPDESK_INBOUND_MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR:100000"; do
+    limit_name="${limit_pair%%:*}"
+    limit_max="${limit_pair##*:}"
+    limit_value="$(example_value "$limit_name")"
+    if [ -n "$limit_value" ]; then
+      if ! [[ "$limit_value" =~ ^[0-9]+$ ]] || [ "${#limit_value}" -gt 6 ] || [ "$limit_value" -lt 1 ] || [ "$limit_value" -gt "$limit_max" ]; then
+        fail helpdesk-inbound "$limit_name is '$limit_value'. It must be empty or an integer from 1 to $limit_max"
+      fi
+    fi
+  done
 fi
 
 if [ "$failed" -ne 0 ]; then

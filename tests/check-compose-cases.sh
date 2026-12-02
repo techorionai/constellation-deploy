@@ -5,7 +5,8 @@
 # the check reads (compose.yaml, .env.example, .gitignore) with one defect, and a file
 # expect.txt. The script copies the case to a temporary folder outside the repository and
 # runs the check on the copy. The case passes if:
-#   - expect.txt is "PASS" and the exit code is 0, or
+#   - the first line of expect.txt is "PASS", the exit code is 0, and the output has each other line of
+#     expect.txt, or
 #   - the exit code is 1 and the output has each line of expect.txt.
 #
 # The case "script-crlf" has no shell file in Git. The script writes one with CRLF line
@@ -33,12 +34,14 @@ for case_dir in "$cases_dir"/*/; do
   fi
   output="$(bash "$repo_root/scripts/check-compose.sh" "$tmp" 2>&1)"
   code=$?
-  expect="$(cat "$case_dir/expect.txt")"
+  expect="$(head -n 1 "$case_dir/expect.txt")"
   if [ "$expect" = "PASS" ]; then
-    if [ "$code" -eq 0 ]; then
+    tail -n +2 "$case_dir/expect.txt" > "$tmp/.expect-extra"
+    if [ "$code" -eq 0 ] && { [ ! -s "$tmp/.expect-extra" ] || printf '%s
+' "$output" | grep -qF -f "$tmp/.expect-extra"; }; then
       echo "ok: $name"
     else
-      echo "FAIL: $name: expected exit code 0, got $code"
+      echo "FAIL: $name: expected exit code 0 and the text of expect.txt, got $code"
       echo "$output"
       failed=1
     fi
@@ -187,6 +190,49 @@ if [ "$u017_ok" -eq 1 ]; then
 else
   failed=1
 fi
+
+# Plan 025 C1: the helpdesk gets the email URL, the sender address, and the connection limit of D11.
+tmp="$(mktemp -d)"
+cp "$repo_root/tests/smoke.env" "$tmp/env"
+c1_output="$(email_config "$tmp/env")"
+c1_ok=1
+for pair in 'HELPDESK_EMAIL__URL: http://email:8080' 'HELPDESK_EMAIL__FROM: support@example.com' 'HELPDESK_DATABASE__MAX_CONNS: "12"'; do
+  printf '%s
+' "$c1_output" | grep -qF "$pair" || { echo "FAIL: 025-C1: missing $pair"; c1_ok=0; }
+done
+if [ "$c1_ok" -eq 1 ]; then
+  echo "ok: 025-C1: the helpdesk has the email settings"
+else
+  failed=1
+fi
+rm -rf "$tmp"
+tmp=""
+
+# Plan 025 C6: the 2 inbound limits are in the helpdesk configuration. Set: the values. Not set: empty values.
+tmp="$(mktemp -d)"
+cp "$repo_root/tests/smoke.env" "$tmp/env"
+printf 'HELPDESK_INBOUND_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR=7
+HELPDESK_INBOUND_MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR=70
+' >> "$tmp/env"
+c6_output="$(email_config "$tmp/env")"
+c6_ok=1
+for pair in 'HELPDESK_INBOUND__MAX_NEW_TICKETS_PER_SENDER_PER_HOUR: "7"' 'HELPDESK_INBOUND__MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR: "70"'; do
+  printf '%s
+' "$c6_output" | grep -qF "$pair" || { echo "FAIL: 025-C6: missing $pair with the limits set"; c6_ok=0; }
+done
+cp "$repo_root/tests/smoke.env" "$tmp/env"
+c6_output="$(email_config "$tmp/env")"
+for pair in 'HELPDESK_INBOUND__MAX_NEW_TICKETS_PER_SENDER_PER_HOUR: ""' 'HELPDESK_INBOUND__MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR: ""'; do
+  printf '%s
+' "$c6_output" | grep -qF "$pair" || { echo "FAIL: 025-C6: missing $pair with the limits not set"; c6_ok=0; }
+done
+if [ "$c6_ok" -eq 1 ]; then
+  echo "ok: 025-C6: the inbound limits map to config names"
+else
+  failed=1
+fi
+rm -rf "$tmp"
+tmp=""
 
 # Plan 016 U4: EMAIL_TRUSTED_PROXIES maps to EMAIL_HTTP__TRUSTED_PROXIES.
 tmp="$(mktemp -d)"

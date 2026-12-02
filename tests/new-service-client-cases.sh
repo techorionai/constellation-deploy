@@ -115,6 +115,16 @@ else
   fail "U6 (issue 25): two roles for smoke_helpdesk" "$out"
 fi
 
+# Issue 49, C3: the 3 roles of the helpdesk client give one clients file entry with the 3 roles.
+d49="$(fresh)"
+if out="$(run "$d49" --secrets-dir s --clients-file s/identity-clients.yaml helpdesk events:producer email:sender email:inbound_reader)" \
+  && [ "$(grep -c '^  - id: ' "$d49/s/identity-clients.yaml")" = "1" ] \
+  && grep -qF 'roles: [events:producer, email:sender, email:inbound_reader]' "$d49/s/identity-clients.yaml"; then
+  pass "C3 (issue 49): three roles for the helpdesk client"
+else
+  fail "C3 (issue 49): three roles for the helpdesk client" "$out"
+fi
+
 # U7: bad roles are refused. No file is made.
 d="$(fresh)"
 ok=1

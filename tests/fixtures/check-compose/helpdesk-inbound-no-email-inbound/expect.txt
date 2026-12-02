@@ -1,0 +1,2 @@
+PASS
+WARNING: helpdesk-inbound: HELPDESK_INBOUND_ADDRESSES is set and EMAIL_INBOUND_ENABLED is not true

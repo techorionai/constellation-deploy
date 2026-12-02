@@ -508,7 +508,7 @@ make_keys() {
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
     audit >/dev/null || return 1
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
-    helpdesk events:producer >/dev/null || return 1
+    helpdesk events:producer email:sender email:inbound_reader >/dev/null || return 1
   # The smoke client calls the helpdesk and reads the event catalog. Only the host reads its key.
   bash scripts/new-service-client.sh --secrets-dir "$key_dir" --clients-file "$key_dir/identity-clients.yaml" \
     smoke_helpdesk helpdesk:support_agent events:reader >/dev/null || return 1
@@ -1011,7 +1011,7 @@ test_stream_after_reprovision() {
     echo "the user smoke_a has $count selectors, not 3"
     return 1
   fi
-  for expect in smoke_b:2:0 identity:2:0 helpdesk:2:1 email:2:1 pager:3:1 smoke_a:3:0 events:3:0; do
+  for expect in smoke_b:2:0 identity:2:0 helpdesk:3:1 email:2:1 pager:3:1 smoke_a:3:0 events:3:0; do
     name="${expect%%:*}"
     count="$(selector_count "$name")"
     readers="$(reader_stream_count "$name")"
@@ -1027,6 +1027,8 @@ test_stream_after_reprovision() {
     echo "the user audit has $count selectors and $readers reader selectors, not 4 and 0"
     return 1
   fi
+  # 049-S6: the helpdesk can read events.stream:email with its group.
+  acl_allowed helpdesk XREADGROUP GROUP helpdesk c1 COUNT 1 STREAMS events.stream:email '>' || return 1
 }
 
 # I60: two bad members in audit.apps, "Bad-name" and "*". The script does not delete them, does not
@@ -1717,7 +1719,7 @@ test_ui_authorize() {
   redirect="$base/auth/callback"
   redirect="${redirect//:/%3A}"
   redirect="${redirect//\//%2F}"
-  scope="openid%20email%20profile%20offline_access%20helpdesk:ticket:read%20helpdesk:ticket:write%20helpdesk:customer:read%20helpdesk:customer:write"
+  scope="openid%20email%20profile%20offline_access%20helpdesk:ticket:read%20helpdesk:ticket:write%20helpdesk:ticket:reply%20helpdesk:customer:read%20helpdesk:customer:write"
   out="$(net_http identity 8080 GET "/oauth/authorize?client_id=helpdesk-ui&redirect_uri=$redirect&response_type=code&scope=$scope&state=$(random_hex 16)&nonce=$(random_hex 16)&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256" "" text/plain)"
   code="$(printf '%s\n' "$out" | http_status_of)"
   case "$code" in
@@ -1725,6 +1727,114 @@ test_ui_authorize() {
     *) echo "the authorization request gave status $code: $out"; return 1 ;;
   esac
   printf '%s\n' "$out" | header_value Location | grep -qF '/login?authRequest=' || { echo "no redirect to the login page: $out"; return 1; }
+}
+
+# The sender address of the helpdesk replies. The smoke env file sets it. The default of compose.yaml is the same.
+helpdesk_from() {
+  local from
+  from="$(envval HELPDESK_EMAIL_FROM)"
+  printf '%s' "${from:-support@example.com}"
+}
+
+# 049-S2: the email admin makes the sender rule of the app helpdesk (the kind address, not domain). An agent token
+# with the scope helpdesk:ticket:reply sends a reply. Mailpit gets the email to the customer with the token
+# [#<number>] in the subject, and the reply has the delivery status sent. Each wait is 120 seconds at most.
+test_helpdesk_reply() {
+  local etoken token out status customer ticket number email end sent
+  require_jq || return 1
+  etoken="$(client_token smoke_email_admin email "email:sender:write")" || { echo "$etoken"; return 1; }
+  out="$(net_http email 8080 POST /v1/sender-rules "$etoken" application/json \
+    "{\"app\":\"helpdesk\",\"kind\":\"address\",\"value\":\"$(helpdesk_from)\"}")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "201" ] || { echo "POST /v1/sender-rules for the helpdesk gave: $out"; return 1; }
+  token="$(client_token smoke_helpdesk helpdesk "helpdesk:customer:write helpdesk:ticket:write helpdesk:ticket:read helpdesk:ticket:reply")" ||
+    { echo "$token"; return 1; }
+  email="reply-$(random_hex 6)@example.test"
+  out="$(net_http helpdesk 8080 POST /v1/customers "$token" application/json "{\"name\":\"Reply Customer\",\"email\":\"$email\"}")"
+  customer="$(printf '%s\n' "$out" | http_body_of | json_string id)"
+  { [ "$(printf '%s\n' "$out" | http_status_of)" = "201" ] && [ -n "$customer" ]; } || { echo "POST /v1/customers gave: $out"; return 1; }
+  out="$(net_http helpdesk 8080 POST /v1/tickets "$token" application/json "{\"subject\":\"Reply ticket\",\"customerId\":\"$customer\"}")"
+  ticket="$(printf '%s\n' "$out" | http_body_of | json_string id)"
+  number="$(printf '%s\n' "$out" | http_body_of | jq -r '.number // empty')"
+  { [ "$(printf '%s\n' "$out" | http_status_of)" = "201" ] && [ -n "$ticket" ] && [ -n "$number" ]; } || { echo "POST /v1/tickets gave: $out"; return 1; }
+  printf '%s\n' "$ticket" >"$key_dir/reply-ticket-id"
+  out="$(net_http helpdesk 8080 POST "/v1/tickets/$ticket/replies" "$token" application/json '{"text":"Smoke reply text"}')"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  [ "$status" = "202" ] || { echo "POST /v1/tickets/$ticket/replies gave: $out"; return 1; }
+  end=$((SECONDS + 120))
+  until [ "$(mailpit_get /api/v1/messages | jq --arg n "[#$number]" --arg to "$email" --arg from "$(helpdesk_from)" \
+    '[.messages[]? | select((.Subject | contains($n)) and (any(.To[]?; .Address == $to)) and .From.Address == $from)] | length' 2>/dev/null)" = "1" ]; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "Mailpit has no email from $(helpdesk_from) to the customer with [#$number] in the subject in 120 seconds"
+      dc logs --tail 20 helpdesk email
+      return 1
+    fi
+    sleep 2
+  done
+  end=$((SECONDS + 120))
+  while :; do
+    out="$(net_http helpdesk 8080 GET "/v1/tickets/$ticket/messages" "$token" application/json)"
+    sent="$(printf '%s\n' "$out" | http_body_of | jq -r '[.items[]? | select(.kind == "agent_reply") | .deliveryStatus] | first // empty' 2>/dev/null)"
+    [ "$sent" = "sent" ] && break
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "the reply has the delivery status '$sent', not sent, after 120 seconds"
+      echo "last response: $out"
+      return 1
+    fi
+    sleep 2
+  done
+}
+
+# 049-S5: a token with the scope helpdesk:ticket:write only cannot reply. The result is 403 insufficient_scope,
+# and the audit database has one new denied entry of the action helpdesk:ticket:reply.
+test_helpdesk_reply_denied() {
+  local token out ticket before cond end
+  cond="service = 'helpdesk' AND action = 'helpdesk:ticket:reply' AND result = 'denied' AND actor = 'smoke_helpdesk'"
+  ticket="$(cat "$key_dir/reply-ticket-id" 2>/dev/null)"
+  [ -n "$ticket" ] || { echo "no ticket ID from 049-S2"; return 1; }
+  before="$(audit_count "$cond")"
+  token="$(client_token smoke_helpdesk helpdesk "helpdesk:ticket:write")" || { echo "$token"; return 1; }
+  out="$(net_http helpdesk 8080 POST "/v1/tickets/$ticket/replies" "$token" application/json '{"text":"Not allowed"}')"
+  if [ "$(printf '%s\n' "$out" | http_status_of)" != "403" ] || ! printf '%s' "$out" | grep -qF 'insufficient_scope'; then
+    echo "a reply with a write scope gave: $out"
+    return 1
+  fi
+  end=$((SECONDS + 90))
+  until [ "$(audit_count "$cond")" = "$((before + 1))" ]; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "the audit database has $(audit_count "$cond") denied entries, not $((before + 1))"
+      return 1
+    fi
+    sleep 3
+  done
+}
+
+# 049-S3: the smoke test cannot make a real inbound email (no SES). The Valkey admin adds the event
+# email.inbound.received with an ID that the email service does not have. The helpdesk reads the event with
+# its own token (stream ACL, group, role email:inbound_reader), gets 404, and records the outcome expired.
+# The email service writes the audit entry with the result invalid and the detail not_found.
+test_helpdesk_inbound_event() {
+  local id event_id end outcome pending
+  id="$(openssl rand -hex 16 | sed -E 's/^(.{8})(.{4})(.{3})(.{3})(.{12}).*/\1-\2-4\3-8\4-\5/')"
+  event_id="$(openssl rand -hex 16 | sed -E 's/^(.{8})(.{4})(.{3})(.{3})(.{12}).*/\1-\2-4\3-8\4-\5/')"
+  vk_admin XADD events.stream:email '*' event \
+    "{\"specversion\":\"1.0\",\"id\":\"$event_id\",\"source\":\"/email\",\"type\":\"email.inbound.received\",\"subject\":\"inbound-messages/$id\",\"time\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"datacontenttype\":\"application/json\",\"data\":{\"inboundMessageId\":\"$id\",\"recipientCount\":1,\"sizeBytes\":100,\"attachmentCount\":0,\"hasText\":true,\"hasHtml\":false,\"isReply\":false,\"autoSubmitted\":false,\"verdicts\":{\"spam\":\"pass\",\"virus\":\"pass\",\"spf\":\"pass\",\"dkim\":\"pass\",\"dmarc\":\"pass\"}}}" >/dev/null ||
+    { echo "XADD to events.stream:email failed"; return 1; }
+  end=$((SECONDS + 90))
+  while :; do
+    outcome="$(pg helpdesk "$(envval HELPDESK_DB_PASSWORD)" helpdesk -c "SELECT outcome FROM inbound_emails WHERE inbound_message_id = '$id'" | tr -d '\r')"
+    [ "$outcome" = "expired" ] && break
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "inbound_emails has the outcome '$outcome' for $id, not expired, after 90 seconds"
+      dc logs --tail 20 helpdesk
+      return 1
+    fi
+    sleep 3
+  done
+  pending="$(vk_admin XPENDING events.stream:email helpdesk | tr -d '\r' | head -n 1)"
+  [ "$pending" = "0" ] || { echo "the group helpdesk has $pending pending entries on events.stream:email, not 0"; return 1; }
+  wait_audit_rows 90 "service = 'email' AND action = 'email:inbound_message:read' AND result = 'invalid' AND details->>'result' = 'not_found' AND target_id = '$id' AND actor = 'helpdesk'" ||
+    return 1
 }
 
 # UI6: the UI does not change the API. A request with no token gets 401.
@@ -1889,7 +1999,7 @@ test_mcp_denied() {
   wait_audit_rows 90 "service = 'helpdesk' AND action = 'helpdesk:ticket:create' AND result = 'denied' AND actor = 'smoke_helpdesk' AND details->>'channel' = 'mcp'"
 }
 
-# M6: tools/list has 9 tools. Each tool has its scope of the tools table of helpdesk#3 in _meta.
+# M6: tools/list has 11 tools (9 of helpdesk 0.7 and 2 of helpdesk 0.8). Each tool has its scope of the tools table of helpdesk#3 in _meta.
 test_mcp_tools() {
   local token out count pair tool scope items
   token="$(client_token smoke_helpdesk helpdesk "helpdesk:customer:write helpdesk:ticket:write helpdesk:ticket:read")" ||
@@ -1897,15 +2007,18 @@ test_mcp_tools() {
   out="$(mcp_raw "$token" tools/list "" "")"
   [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "tools/list gave: $out"; return 1; }
   count="$(printf '%s' "$out" | grep -o '"name" *: *"[a-z_]*"' | grep -c -E '"(list|get|lookup|create|update)_(customers?|tickets?)"')"
-  [ "$count" = "9" ] || { echo "tools/list has $count tools, not 9: $out"; return 1; }
+  [ "$count" = "9" ] || { echo "tools/list has $count customer and ticket tools, not 9: $out"; return 1; }
+  count="$(printf '%s' "$out" | grep -o '"name" *: *"[a-z_]*"' | grep -c -E '"(list_ticket_messages|reply_to_ticket)"')"
+  [ "$count" = "2" ] || { echo "tools/list has $count message tools, not 2: $out"; return 1; }
   count="$(printf '%s' "$out" | grep -o 'ai\.techorion\.constellation/requiredScopes' | wc -l | tr -d ' ')"
-  [ "$count" = "9" ] || { echo "$count tools have requiredScopes, not 9: $out"; return 1; }
+  [ "$count" = "11" ] || { echo "$count tools have requiredScopes, not 11: $out"; return 1; }
   # Put each tool on its own line. The _meta field is the first field of a tool.
   items="$(printf '%s' "$out" | sed 's/{"_meta":{"ai\.techorion/\n&/g')"
   for pair in list_customers:helpdesk:customer:read get_customer:helpdesk:customer:read \
     lookup_customer:helpdesk:customer:read create_customer:helpdesk:customer:write \
     update_customer:helpdesk:customer:write list_tickets:helpdesk:ticket:read \
-    get_ticket:helpdesk:ticket:read create_ticket:helpdesk:ticket:write update_ticket:helpdesk:ticket:write; do
+    get_ticket:helpdesk:ticket:read create_ticket:helpdesk:ticket:write update_ticket:helpdesk:ticket:write \
+    list_ticket_messages:helpdesk:ticket:read reply_to_ticket:helpdesk:ticket:reply; do
     tool="${pair%%:*}"
     scope="${pair#*:}"
     printf '%s\n' "$items" | grep -F "/requiredScopes\":[\"$scope\"]" | grep -qF "\"name\":\"$tool\"" ||
@@ -3412,6 +3525,9 @@ run_check "S6: helpdesk refuses a token with a read scope" test_helpdesk_denied
 run_check "S7: no secret in the helpdesk log" test_helpdesk_no_secret_in_logs
 run_check "S8: helpdesk port is on 127.0.0.1" test_helpdesk_port
 run_check "S9: a scope that the client does not have" test_helpdesk_invalid_scope
+run_check "049-S2: sender rule, ticket, reply in Mailpit, delivery status sent" test_helpdesk_reply
+run_check "049-S5: a reply with no helpdesk:ticket:reply gives 403 and a denied entry" test_helpdesk_reply_denied
+run_check "049-S3: an inbound event with an unknown ID gives the outcome expired" test_helpdesk_inbound_event
 run_check "UI1: helpdesk serves the UI with the security headers" test_ui_root
 run_check "UI2: helpdesk config.json has the issuer and the client ID" test_ui_config
 run_check "UI3: helpdesk serves the UI on a link template URL" test_ui_link_template

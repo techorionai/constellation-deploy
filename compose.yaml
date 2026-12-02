@@ -406,7 +406,7 @@ services:
 
   helpdesk:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-helpdesk:0.5.0
+    image: ghcr.io/techorionai/constellation-helpdesk:0.8.0
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -423,7 +423,7 @@ services:
     environment:
       HELPDESK_DATABASE__URL: postgres://helpdesk:${HELPDESK_DB_PASSWORD_URLENCODED:?Set HELPDESK_DB_PASSWORD_URLENCODED}@postgres:5432/helpdesk?sslmode=disable
       HELPDESK_DATABASE__NAME: helpdesk
-      HELPDESK_DATABASE__MAX_CONNS: "8"
+      HELPDESK_DATABASE__MAX_CONNS: "12"
       HELPDESK_VALKEY__ADDRESS: valkey:6379
       HELPDESK_VALKEY__USERNAME: helpdesk
       HELPDESK_VALKEY__PASSWORD: ${HELPDESK_VALKEY_PASSWORD:?Set HELPDESK_VALKEY_PASSWORD in the env file}
@@ -458,6 +458,17 @@ services:
       HELPDESK_AUTH__INTROSPECT__ALLOW_INSECURE_HTTP: "true"
       # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/compose.md.
       HELPDESK_RETENTION__AUDIT_STREAM__PERIOD: ${AUDIT_STREAM_RETENTION:-24h}
+      # The email service client. The helpdesk sends replies with its own token (role email:sender).
+      HELPDESK_EMAIL__URL: http://email:8080
+      HELPDESK_EMAIL__ALLOW_INSECURE_HTTP: "true"
+      # An email admin must make a sender rule of the app helpdesk for this address. See docs/compose.md.
+      HELPDESK_EMAIL__FROM: ${HELPDESK_EMAIL_FROM:-support@example.com}
+      HELPDESK_EMAIL__FROM_NAME: ${HELPDESK_EMAIL_FROM_NAME:-Support}
+      # The support addresses for inbound email. Empty turns inbound email off. See docs/compose.md.
+      HELPDESK_INBOUND__ADDRESSES: ${HELPDESK_INBOUND_ADDRESSES:-}
+      # Empty means the image default (20 and 200).
+      HELPDESK_INBOUND__MAX_NEW_TICKETS_PER_SENDER_PER_HOUR: ${HELPDESK_INBOUND_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR:-}
+      HELPDESK_INBOUND__MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR: ${HELPDESK_INBOUND_MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     secrets:
       - helpdesk_client_key
@@ -475,7 +486,7 @@ services:
 
   email:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-email:0.4.0
+    image: ghcr.io/techorionai/constellation-email:0.5.0
     restart: unless-stopped
     read_only: true
     depends_on:
