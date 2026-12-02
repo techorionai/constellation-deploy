@@ -1999,7 +1999,7 @@ test_mcp_denied() {
   wait_audit_rows 90 "service = 'helpdesk' AND action = 'helpdesk:ticket:create' AND result = 'denied' AND actor = 'smoke_helpdesk' AND details->>'channel' = 'mcp'"
 }
 
-# M6: tools/list has 9 tools. Each tool has its scope of the tools table of helpdesk#3 in _meta.
+# M6: tools/list has 11 tools (9 of helpdesk 0.7 and 2 of helpdesk 0.8). Each tool has its scope of the tools table of helpdesk#3 in _meta.
 test_mcp_tools() {
   local token out count pair tool scope items
   token="$(client_token smoke_helpdesk helpdesk "helpdesk:customer:write helpdesk:ticket:write helpdesk:ticket:read")" ||
@@ -2007,15 +2007,18 @@ test_mcp_tools() {
   out="$(mcp_raw "$token" tools/list "" "")"
   [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "tools/list gave: $out"; return 1; }
   count="$(printf '%s' "$out" | grep -o '"name" *: *"[a-z_]*"' | grep -c -E '"(list|get|lookup|create|update)_(customers?|tickets?)"')"
-  [ "$count" = "9" ] || { echo "tools/list has $count tools, not 9: $out"; return 1; }
+  [ "$count" = "9" ] || { echo "tools/list has $count customer and ticket tools, not 9: $out"; return 1; }
+  count="$(printf '%s' "$out" | grep -o '"name" *: *"[a-z_]*"' | grep -c -E '"(list_ticket_messages|reply_to_ticket)"')"
+  [ "$count" = "2" ] || { echo "tools/list has $count message tools, not 2: $out"; return 1; }
   count="$(printf '%s' "$out" | grep -o 'ai\.techorion\.constellation/requiredScopes' | wc -l | tr -d ' ')"
-  [ "$count" = "9" ] || { echo "$count tools have requiredScopes, not 9: $out"; return 1; }
+  [ "$count" = "11" ] || { echo "$count tools have requiredScopes, not 11: $out"; return 1; }
   # Put each tool on its own line. The _meta field is the first field of a tool.
   items="$(printf '%s' "$out" | sed 's/{"_meta":{"ai\.techorion/\n&/g')"
   for pair in list_customers:helpdesk:customer:read get_customer:helpdesk:customer:read \
     lookup_customer:helpdesk:customer:read create_customer:helpdesk:customer:write \
     update_customer:helpdesk:customer:write list_tickets:helpdesk:ticket:read \
-    get_ticket:helpdesk:ticket:read create_ticket:helpdesk:ticket:write update_ticket:helpdesk:ticket:write; do
+    get_ticket:helpdesk:ticket:read create_ticket:helpdesk:ticket:write update_ticket:helpdesk:ticket:write \
+    list_ticket_messages:helpdesk:ticket:read reply_to_ticket:helpdesk:ticket:reply; do
     tool="${pair%%:*}"
     scope="${pair#*:}"
     printf '%s\n' "$items" | grep -F "/requiredScopes\":[\"$scope\"]" | grep -qF "\"name\":\"$tool\"" ||
