@@ -30,7 +30,7 @@
    ```sh
    bash scripts/new-service-client.sh events
    bash scripts/new-service-client.sh audit
-   bash scripts/new-service-client.sh helpdesk events:producer
+   bash scripts/new-service-client.sh helpdesk events:producer email:sender email:inbound_reader
    bash scripts/new-service-client.sh email events:producer
    bash scripts/new-service-client.sh pager events:producer email:sender
    bash scripts/new-public-client.sh helpdesk-ui helpdesk "$(sed -n 's/^HELPDESK_PUBLIC_BASE_URL=//p' .env | tr -d "\"'\r")"
@@ -64,7 +64,7 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | -------- | ------- | --- |
 | `CONSTELLATION_SERVICES` | empty | Names of the platform services. Comma-separated. |
 | `VALKEY_SCRIPTING_SERVICES` | empty | Names of the services that can run `EVAL` and `EVALSHA` on their own Valkey keys. Each name must be in `CONSTELLATION_SERVICES`. The email service needs it. See "Email service". |
-| `EVENT_STREAM_CONSUMERS` | `events:*,pager:events` | The services that consume event streams. Each item is `<svc>:<app>`. A comma separates the items. `<app>` can be `*`. See "Event stream ACL". |
+| `EVENT_STREAM_CONSUMERS` | `events:*,pager:events,helpdesk:email` | The services that consume event streams. Each item is `<svc>:<app>`. A comma separates the items. `<app>` can be `*`. See "Event stream ACL". |
 | `EVENT_STREAM_READERS` | `helpdesk:identity,email:identity,pager:identity` | The services that read an event stream with `XRANGE` and `XINFO STREAM` only. Each item is `<svc>:<app>`. See "Event stream ACL". |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD` | `postgres`, none | PostgreSQL admin. |
 | `POSTGRES_MAX_CONNECTIONS` | `350` | `max_connections` of PostgreSQL. |
@@ -93,6 +93,9 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | `HELPDESK_DB_PASSWORD`, `HELPDESK_DB_PASSWORD_URLENCODED`, `HELPDESK_VALKEY_PASSWORD` | none | Database and Valkey passwords of the helpdesk. The second value is the URL-encoded form of the first. |
 | `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID` | none | Path of the client key file of the helpdesk on the host, and the ID of the key. The ID is not a secret. |
 | `HELPDESK_BIND`, `HELPDESK_PORT` | `127.0.0.1`, `8081` | Host IP and host port of the helpdesk. Keep the bind on loopback unless a TLS reverse proxy runs on the same host. |
+| `HELPDESK_EMAIL_FROM`, `HELPDESK_EMAIL_FROM_NAME` | `support@example.com`, `Support` | The sender address and the display name of the helpdesk replies. An email admin must make a sender rule for the address. See "Email replies". |
+| `HELPDESK_INBOUND_ADDRESSES` | empty | The support addresses for inbound email, a comma list. An empty value turns the inbound path off. See "Inbound email in the helpdesk". |
+| `HELPDESK_INBOUND_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR`, `HELPDESK_INBOUND_MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR` | empty | Limits of new tickets from inbound email. An empty value gives the image default (20 and 200). The ranges are 1 to 1000 and 1 to 100000. |
 | `HELPDESK_TRUSTED_PROXIES` | empty | CIDR list of the reverse proxies in front of the helpdesk. Set it when you use a proxy (see "Helpdesk service"). |
 | `EMAIL_DB_PASSWORD`, `EMAIL_DB_PASSWORD_URLENCODED`, `EMAIL_VALKEY_PASSWORD` | none | Database and Valkey passwords of the email service. The second value is the URL-encoded form of the first. |
 | `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID` | none | Path of the client key file of the email service on the host, and the ID of the key. The ID is not a secret. |
@@ -327,16 +330,16 @@ The network `services` has external access, so the events service can send to a 
 `provision-valkey` gives each Valkey user the selectors for the event streams. The rule is per service. The text is the same as `streams/valkey.ACLSelectors` of `constellation-platform-go` `v0.17.0`. The order is producer, consumer, reader.
 
 - Producer: `(~events.stream:<svc> +xadd +xtrim)`. Each service gets it. It lets a service write and trim only its own stream.
-- Consumer: `(~events.stream:<app> +xreadgroup +xack +xautoclaim +xpending +xinfo|groups +xinfo|stream +xinfo|consumers +xgroup|create +xgroup|createconsumer +xgroup|delconsumer +xrange)`. A service gets it only for the streams that it consumes. The setting `EVENT_STREAM_CONSUMERS` gives them. The default is `events:*,pager:events`. The events service consumes all event streams. The pager consumes the stream of the events service (`events.stream:events`).
+- Consumer: `(~events.stream:<app> +xreadgroup +xack +xautoclaim +xpending +xinfo|groups +xinfo|stream +xinfo|consumers +xgroup|create +xgroup|createconsumer +xgroup|delconsumer +xrange)`. A service gets it only for the streams that it consumes. The setting `EVENT_STREAM_CONSUMERS` gives them. The default is `events:*,pager:events,helpdesk:email`. The events service consumes all event streams. The pager consumes the stream of the events service (`events.stream:events`). The helpdesk consumes the stream of the email service (`events.stream:email`) with the group `helpdesk`, for inbound email.
 - Reader: `(%R~events.stream:<app> +xrange +xinfo|stream)`. The key access is read only. The setting `EVENT_STREAM_READERS` gives them. The default is `helpdesk:identity,email:identity,pager:identity`. The revocation listener of the helpdesk, the email service, and the pager reads `events.stream:identity` with `XINFO STREAM` and `XRANGE` only. It uses no consumer group.
 
 A selector has all the key patterns of its kind, sorted, with no duplicates. The pattern `events.stream:*` replaces the other consumer patterns. A reader app that a consumer pattern covers is not in the reader selector. A selector with no pattern is not in the rule.
 
-The 2 settings have items of the form `<svc>:<app>`. A comma separates the items. Each name must match the name rule of a service. The app `*` is valid for a consumer only. An unset or empty value gives the default. The script skips each default item whose service is not in `CONSTELLATION_SERVICES`, so a partial install works. For a value that you set, each service must be in `CONSTELLATION_SERVICES`. If not, `provision-valkey` stops with an error that names the variable. A custom consumer of event streams needs an item in `EVENT_STREAM_CONSUMERS`. Keep `events:*` and `pager:events` in the value of `EVENT_STREAM_CONSUMERS`, and keep `pager:identity` in the value of `EVENT_STREAM_READERS`, because a value that you set replaces the default. Without the pager items, the pager does not consume events and does not read the revocation events. `XINFO STREAM` also permits the `FULL` form. It shows group names, consumer names, and pending entry IDs. The ACL cannot limit this argument.
+The 2 settings have items of the form `<svc>:<app>`. A comma separates the items. Each name must match the name rule of a service. The app `*` is valid for a consumer only. An unset or empty value gives the default. The script skips each default item whose service is not in `CONSTELLATION_SERVICES`, so a partial install works. For a value that you set, each service must be in `CONSTELLATION_SERVICES`. If not, `provision-valkey` stops with an error that names the variable. A custom consumer of event streams needs an item in `EVENT_STREAM_CONSUMERS`. Keep `events:*`, `pager:events`, and `helpdesk:email` in the value of `EVENT_STREAM_CONSUMERS`, and keep `pager:identity` in the value of `EVENT_STREAM_READERS`, because a value that you set replaces the default. Without the pager items, the pager does not consume events and does not read the revocation events. Without `helpdesk:email`, the helpdesk gets `NOPERM` on its consumer group, and it does not read inbound email. `XINFO STREAM` also permits the `FULL` form. It shows group names, consumer names, and pending entry IDs. The ACL cannot limit this argument.
 
 The stream key prefix is `events.stream:`. It has a dot. A service name cannot have a dot, so the pattern `<svc>:*` of the root rule never matches a stream key.
 
-Limit: the ACL cannot limit the group name, because it is an argument and not a key. A service that has consumer group commands on a stream can touch each group on that stream. It can acknowledge or claim the messages of the group of another service, and delete a consumer of another group. Thus only the services that consume a stream get these commands on it. With the default settings, only the events service and the pager have them, and the pager has them on the stream of the events service only. No service can write or trim the stream of another app, and no service can delete a stream.
+Limit: the ACL cannot limit the group name, because it is an argument and not a key. A service that has consumer group commands on a stream can touch each group on that stream. It can acknowledge or claim the messages of the group of another service, and delete a consumer of another group. Thus only the services that consume a stream get these commands on it. With the default settings, only the events service, the pager, and the helpdesk have them. The pager has them on the stream of the events service only. The helpdesk has them on the stream of the email service only. No service can write or trim the stream of another app, and no service can delete a stream.
 
 An existing install gets the selectors after `docker compose run --rm provision-valkey`.
 
@@ -352,21 +355,63 @@ The service `audit` is the audit service of the platform. It uses the image `ghc
 
 ## Helpdesk service
 
-The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/techorionai/constellation-helpdesk:0.5.0`, the database `helpdesk`, and the Valkey user `helpdesk`. It publishes its API port `8080` as `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}`. The admin port `9090` is not published.
+The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/techorionai/constellation-helpdesk:0.8.0`, the database `helpdesk`, and the Valkey user `helpdesk`. It publishes its API port `8080` as `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}`. The admin port `9090` is not published.
 
-- The helpdesk is a service client, as the events service is (see "Service clients"). Make its key with `bash scripts/new-service-client.sh helpdesk events:producer`. The role `events:producer` lets the helpdesk register its event types. The helpdesk reads the private key as the Compose secret `helpdesk_client_key` from the file `HELPDESK_CLIENT_KEY_FILE`.
+- The helpdesk is a service client, as the events service is (see "Service clients"). Make its key with `bash scripts/new-service-client.sh helpdesk events:producer email:sender email:inbound_reader`. The role `events:producer` lets the helpdesk register its event types. The role `email:sender` lets it send replies. The role `email:inbound_reader` lets it read inbound mail. The role `email:inbound_reader` reads all inbound mail of the install, so give it to the helpdesk client only. The helpdesk reads the private key as the Compose secret `helpdesk_client_key` from the file `HELPDESK_CLIENT_KEY_FILE`.
 - It starts after identity and events are healthy. It is ready only after it publishes its event types and its manifest to the events service. If `readyz` does not give 200, examine `HELPDESK_CLIENT_KEY_ID` and the clients file first.
 - The helpdesk checks a token with the keys of identity. For an opaque token, it calls the introspection endpoint at `http://identity:8080/oauth/introspect`. `compose.yaml` sets this URL, because the default URL comes from the issuer, which is not the address in the Compose network.
-- The manifest of the helpdesk has the roles `support_agent` (all four scopes) and `viewer` (the two read scopes). Identity makes the roles `helpdesk:support_agent` and `helpdesk:viewer`. Give a role to a person or to a service with the operation `UserRoles_assign` of identity, or in the clients file for a service client.
+- The manifest of the helpdesk has the roles `support_agent` (all five scopes, with `helpdesk:ticket:reply`) and `viewer` (the two read scopes). The role `viewer` cannot send a reply. Identity makes the roles `helpdesk:support_agent` and `helpdesk:viewer`. Give a role to a person or to a service with the operation `UserRoles_assign` of identity, or in the clients file for a service client.
 - The audience of a token for the helpdesk is `helpdesk`. A token of another audience gives 401. A token with too few scopes gives 403.
 - `HELPDESK_TRUSTED_PROXIES` is the CIDR list of the reverse proxies in front of the helpdesk. If you use a proxy and do not set it, the helpdesk sees the address of the proxy as the client address of all callers, and the audit entries have the proxy address. Each trusted proxy must append the address of its peer to `X-Forwarded-For`.
 - Keep `HELPDESK_BIND` on `127.0.0.1` unless a TLS reverse proxy runs on the same host. With `HELPDESK_BIND=0.0.0.0`, the helpdesk serves plain HTTP on all interfaces, and tokens go on the network in plain text. A port that Docker publishes also bypasses host firewalls such as `ufw`.
-- The helpdesk pool has 8 connections (`HELPDESK_DATABASE__MAX_CONNS`). The role limit is `SERVICE_DB_CONNECTION_LIMIT`.
+- The helpdesk pool has 12 connections (`HELPDESK_DATABASE__MAX_CONNS`). The rule of the image `0.8.0` is 8 or more. The image `0.5.0` needed 8. The reply worker, the stream consumer, the key cleanup, and the retention job `inbound_log` each need a connection, so the value is 12. 12 is less than `SERVICE_DB_CONNECTION_LIMIT` (default 50), so `POSTGRES_MAX_CONNECTIONS` does not change. A change of this value must not go below the rule in `docs/configuration.md` of the helpdesk image.
 - The helpdesk has an MCP server. The endpoint is `POST /mcp` on the helpdesk port. The metadata of the protected resource is at `GET /.well-known/oauth-protected-resource/mcp`. A client asks identity for a token with the parameter `audience=helpdesk`. Identity does not support the RFC 8707 parameter `resource`. The tools check the scopes of the token. A token with too few scopes gives 403 with the code `insufficient_scope`.
 - `HELPDESK_PUBLIC_BASE_URL` is required. An install that is not local must use an `https://` address with no path and no `/` at the end. The helpdesk does not start with a value that breaks this rule.
 - `HELPDESK_MCP_ALLOWED_ORIGINS` is empty by default. A request with no `Origin` header is always accepted. Server clients send no `Origin` header.
 - Bifrost settings (roadmap item R20): set the connection type to Streamable HTTP and the URL to `<HELPDESK_PUBLIC_BASE_URL>/mcp`. Set `auth_type` to `none` and `allowed_extra_headers` to `["authorization"]`. Bifrost then sends the `Authorization` header of the caller to the helpdesk. Callers must authenticate to Bifrost with its own header, for example `x-bf-vk`. Never put a Bifrost key in `Authorization`, because the key goes to the helpdesk. Only a helpdesk token with the audience `helpdesk` goes in `Authorization: Bearer <token>`.
-- The smoke test makes the client `smoke_helpdesk` with the roles `helpdesk:support_agent` and `events:reader`. It gets a token with a `private_key_jwt` assertion and creates a customer and a ticket with the REST API and with the MCP endpoint (checks M1 to M10). Then it examines the audit entry in the audit database and the event types in the event catalog.
+- The smoke test makes the client `smoke_helpdesk` with the roles `helpdesk:support_agent` and `events:reader`. It gets a token with a `private_key_jwt` assertion and creates a customer and a ticket with the REST API and with the MCP endpoint (checks M1 to M10). It also makes the sender rule of the helpdesk, sends a reply, and examines the email in Mailpit (check 049-S2). Then it examines the audit entry in the audit database and the event types in the event catalog.
+
+### Email replies
+
+The helpdesk sends the reply of an agent to the customer by email, through the email service at `http://email:8080`. `compose.yaml` sets `HELPDESK_EMAIL__URL` and `HELPDESK_EMAIL__ALLOW_INSECURE_HTTP`, as for the other internal clients. The helpdesk does not start without `HELPDESK_EMAIL__URL` and `HELPDESK_EMAIL__FROM`. `HELPDESK_EMAIL__FROM` comes from `HELPDESK_EMAIL_FROM` in `.env`. The default is `support@example.com`. The domain `example.com` cannot send real mail, so set your own address. `HELPDESK_EMAIL__FROM_NAME` comes from `HELPDESK_EMAIL_FROM_NAME`. The default is `Support`.
+
+The permission `helpdesk:ticket:reply` lets a principal send a reply. The role `support_agent` has it. The role `viewer` does not have it. The helpdesk client needs the role `email:sender` in `secrets/identity-clients.yaml`. Without it, each reply fails with a token error, and the helpdesk tries again until `HELPDESK_REPLIES__MAX_AGE` (2 hours).
+
+The install makes no sender rule. An email admin makes it. Without the rule, each reply fails with the kind `sender_not_allowed`. Make the rule for the app `helpdesk` and the address `HELPDESK_EMAIL_FROM` with a token of the email service that has the scope `email:sender:write`. The helpdesk sends from one address only, so the rule has the kind `address`. Do not use the kind `domain` for the helpdesk. With a `domain` rule, a helpdesk token can send email from all addresses of the domain. The example uses the address `support@example.com`:
+
+```sh
+curl -fsS -X POST http://<email host>:8080/v1/sender-rules \
+  -H "Authorization: Bearer $EMAIL_ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"app":"helpdesk","kind":"address","value":"support@example.com"}'
+```
+
+The email service has no published port in the default install. Use a port forward, or run the call from a container in the network `services`.
+
+The subject of a reply is `Re: <ticket subject> [#<number>]`. The token `[#<number>]` lets the inbound path find the ticket when a mail client drops the headers.
+
+### Inbound email in the helpdesk
+
+The helpdesk makes a ticket from an inbound email. The email service publishes the event `email.inbound.received`. The helpdesk consumes it from `events.stream:email` with the group `helpdesk`, reads the message with its own token (role `email:inbound_reader`), and makes a ticket or adds a message to a ticket. The inbound path is off when `HELPDESK_INBOUND_ADDRESSES` is empty. To turn it on, set `HELPDESK_INBOUND_ADDRESSES` in `.env` to the SES receiving addresses (see "Inbound email"), with a comma between the items. The email service must also have `EMAIL_INBOUND_ENABLED=true`. `scripts/check-compose.sh` shows a warning if only the helpdesk part is set. The helpdesk treats a sender as verified only when the DMARC verdict is `pass`.
+
+The table gives each setting. A `.env` name of "None" means that Compose does not pass the setting, and the image default applies.
+
+| `.env` name | Config name | Default | Rule |
+| ----------- | ----------- | ------- | ---- |
+| `HELPDESK_INBOUND_ADDRESSES` | `HELPDESK_INBOUND__ADDRESSES` | empty | A comma list of email addresses. An empty list turns the path off. |
+| `HELPDESK_INBOUND_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR` | `HELPDESK_INBOUND__MAX_NEW_TICKETS_PER_SENDER_PER_HOUR` | 20 | 1 to 1000. Lower it during a flood, then restart the helpdesk. |
+| `HELPDESK_INBOUND_MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR` | `HELPDESK_INBOUND__MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR` | 200 | 1 to 100000. Lower it during a flood, then restart the helpdesk. |
+| None | `HELPDESK_INBOUND__READ_TIMEOUT` | `60s` | `5s` to `5m`. |
+| None | `HELPDESK_INBOUND__CLAIM_IDLE` | `10m` | 2 times `HELPDESK_INBOUND__READ_TIMEOUT` or more. |
+| None | `HELPDESK_RETENTION__INBOUND_LOG__PERIOD` | `168h` | `72h` or more. |
+| None | `HELPDESK_EMAIL__TIMEOUT` | `10s` | `1s` to `60s`. |
+| None | `HELPDESK_REPLIES__POLL_INTERVAL` | `2s` | `100ms` to `1m`. |
+| None | `HELPDESK_REPLIES__MAX_AGE` | `2h` | `10m` to `24h`. |
+| None | `HELPDESK_REPLIES__LEASE` | `60s` | Larger than `HELPDESK_EMAIL__TIMEOUT`. |
+| None | `HELPDESK_REPLIES__BATCH_SIZE` | 10 | 1 to 100. |
+
+`scripts/check-compose.sh` (check 16) examines the 3 `.env` names of the first rows in `.env.example`.
+
+The smoke test cannot receive real email, because it has no SES. It adds an `email.inbound.received` event with an unknown message ID to `events.stream:email`. It proves the stream ACL, the group, the role, and the token of the read path: the helpdesk reads the event, gets 404, and records the outcome `expired`. The audit entry of the email service has the result `invalid`.
 
 ### Helpdesk UI
 
@@ -383,7 +428,7 @@ The helpdesk image serves a web UI for support agents and viewers. The UI is at 
 
 ## Email service
 
-The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.4.0`, the database `email`, and the Valkey user `email`. It publishes no host port. The override file `compose.ses.yaml` publishes `${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}` for the SES notification endpoint (see "SES provider"). Callers are in the network `services`. The service is also on the network `mail`, which it shares only with Mailpit. The admin port `9090` is not published.
+The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.5.0`, the database `email`, and the Valkey user `email`. It publishes no host port. The override file `compose.ses.yaml` publishes `${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}` for the SES notification endpoint (see "SES provider"). Callers are in the network `services`. The service is also on the network `mail`, which it shares only with Mailpit. The admin port `9090` is not published.
 
 The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` selects the provider with config only. The default is `EMAIL_PROVIDER=smtp`. The providers are `smtp` and `ses`. A change of the provider is a change of config, not of code (see "Select the email provider"). `compose.yaml` requires no variable of one provider, so `docker compose config` works for both providers. The email service checks the variables of the selected provider at start and names a missing variable.
 
@@ -999,7 +1044,7 @@ bash tests/new-public-client-cases.sh   # Tests of scripts/new-public-client.sh.
 bash scripts/smoke-test.sh           # Live containers. Takes some minutes.
 ```
 
-Check 3 reads the published ports of `compose.yaml` alone and of `compose.yaml` with `compose.ses.yaml`. Check 10 stops an AWS credential variable in each `compose*.yaml` file, in `.env.example`, and in `config/backup-s3.yaml`. Check 11 runs `docker compose config` for the provider `smtp` with no SES variable, and for the provider `ses` with no SMTP variable. Check 12 makes sure that the network `alerts` has `grafana` and `pager` only, and that Grafana is not on the network `services`. Check 13 makes sure that the network `pager-webhooks` is `internal: true` and has `pager` and `webhook-receiver` only.
+Check 16 examines the helpdesk inbound variables of `.env.example`. Check 3 reads the published ports of `compose.yaml` alone and of `compose.yaml` with `compose.ses.yaml`. Check 10 stops an AWS credential variable in each `compose*.yaml` file, in `.env.example`, and in `config/backup-s3.yaml`. Check 11 runs `docker compose config` for the provider `smtp` with no SES variable, and for the provider `ses` with no SMTP variable. Check 12 makes sure that the network `alerts` has `grafana` and `pager` only, and that Grafana is not on the network `services`. Check 13 makes sure that the network `pager-webhooks` is `internal: true` and has `pager` and `webhook-receiver` only.
 
 Check 5 of `scripts/check-compose.sh` requires the value `change-me` for each variable in `.env.example` that has `PASSWORD`, `SECRET`, `TOKEN`, or `KEY` in its name. Only the 21 exact names `IDENTITY_MASTER_KEY_FILE`, `IDENTITY_MASTER_KEY_ID`, `EVENTS_CLIENT_KEY_FILE`, `EVENTS_CLIENT_KEY_ID`, `AUDIT_CLIENT_KEY_FILE`, `AUDIT_CLIENT_KEY_ID`, `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID`, `EMAIL_CLIENT_KEY_FILE`, `EMAIL_CLIENT_KEY_ID`, `EMAIL_SECRETS_MASTER_KEY_FILE`, `EMAIL_SECRETS_MASTER_KEY_ID`, `EVENTS_SECRETS_MASTER_KEY_FILE`, `EVENTS_SECRETS_MASTER_KEY_ID`, `PAGER_CLIENT_KEY_FILE`, `PAGER_CLIENT_KEY_ID`, `PAGER_GRAFANA_TOKEN_FILE`, `PAGER_SECRETS_MASTER_KEY_FILE`, `PAGER_SECRETS_MASTER_KEY_ID`, `BACKUP_S3_ACCESS_KEY_ID_FILE`, and `BACKUP_S3_SECRET_ACCESS_KEY_FILE` can have any value. A name with the suffix `_FILE` or `_ID` is not exempt.
 
@@ -1075,6 +1120,25 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.17.x to v0.18.0
+
+The release `v0.18.0` changes the helpdesk image from `0.5.0` to `0.8.0` and the email image from `0.4.0` to `0.5.0`. The new helpdesk sends replies by email and makes tickets from inbound email. It needs the roles `email:sender` and `email:inbound_reader`, the stream item `helpdesk:email`, and a sender rule. `HELPDESK_DATABASE__MAX_CONNS` changes from 8 to 12. The new permission `helpdesk:ticket:reply` is in the role `support_agent`. Do these steps in this order:
+
+1. Add `email:sender` and `email:inbound_reader` to the `roles` of the entry `helpdesk` in `secrets/identity-clients.yaml`. Do not run `scripts/new-service-client.sh` for the existing client, because the script stops if the client exists.
+2. If `.env` sets `EVENT_STREAM_CONSUMERS`, add `helpdesk:email` to the value. Run `docker compose run --rm provision-valkey` so that the user `helpdesk` gets the consumer selector for `events.stream:email`.
+3. Add `HELPDESK_EMAIL_FROM` and `HELPDESK_EMAIL_FROM_NAME` from `.env.example` to `.env`. Set `HELPDESK_EMAIL_FROM` to your sender address. The other new variables are optional.
+4. Get the files of the release `v0.18.0`. Restart identity so that it reads the new roles: `docker compose up -d identity`. Identity reads the clients file only at the start.
+5. Run `docker compose pull` and `docker compose up -d`.
+6. Make the sender rule of the app `helpdesk` and the kind `address` for the value of `HELPDESK_EMAIL_FROM` (not a `domain` rule) with a token of the email service (see "Email replies"). Without the rule, each reply fails with `sender_not_allowed`.
+7. The role `support_agent` has the permission `helpdesk:ticket:reply`. Give this role to the agents that send replies. The role `viewer` cannot reply.
+8. For inbound email, set `HELPDESK_INBOUND_ADDRESSES` and the email variables of "Inbound email". Then run `docker compose up -d`.
+
+### Roll back to v0.17.x
+
+1. Get the files of the release `v0.17.x`. Run `docker compose up -d`.
+2. The new tables of the helpdesk stay. The database is ahead of the image `0.5.0`, so read the release notes of the helpdesk before you roll back.
+3. Keep the roles and the stream item for a later upgrade. The old image does not use them.
 
 ## Upgrade to the helpdesk UI
 
