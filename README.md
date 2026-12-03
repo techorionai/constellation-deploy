@@ -43,7 +43,16 @@ These steps run the whole platform on one computer with Docker. They are for a t
 
    Copy the recipient (`age1...`) that the last command prints to `BACKUP_AGE_RECIPIENT` in `.env`. The service `backup` does not start with the value `change-me`. On Git Bash, put `MSYS_NO_PATHCONV=1` before the `docker run` command and use `$(cygpath -m "$PWD")` in place of `$PWD`. Keep the file `backup-keys/backup.agekey` out of the repository.
 
-5. File modes. On Linux, use the `chown` and `chmod` lines of "Install" in [docs/compose.md](docs/compose.md#install). On Docker Desktop, run `chmod 0444` on the key files in `secrets/`.
+5. File modes. On Linux, run these commands. The commands cover all key files, including `helpdesk-webform-key` and the master keys:
+
+   ```sh
+   sudo chown 65532:65532 secrets/*-master-key secrets/*-client-key.pem secrets/helpdesk-webform-key
+   sudo chmod 0400 secrets/*-master-key secrets/*-client-key.pem secrets/helpdesk-webform-key
+   sudo chown 65532:0 secrets/pager-grafana-token
+   sudo chmod 0440 secrets/pager-grafana-token
+   ```
+
+   On Docker Desktop, run `chmod 0444` on all key files in `secrets/` and keep the mode `0700` on the folder `secrets/`. See [docs/compose.md](docs/compose.md#install) for the reason.
 6. Start the stack. Run `docker compose ps` until the services are `healthy`:
 
    ```sh

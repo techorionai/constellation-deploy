@@ -2008,7 +2008,8 @@ test_cli_sender_rule_invalid() {
   local code=0
   email_cli sender-rules create --app helpdesk --kind address --value example.com || code=$?
   [ "$code" = "1" ] || { echo "create with an invalid value gave exit code $code"; return 1; }
-  grep -qF 'sender-rules create failed' "$key_dir/cli-err" || { echo "the error text is: $(cat "$key_dir/cli-err")"; return 1; }
+  grep -q '^sender-rules create failed: ' "$key_dir/cli-err" || { echo "the error text is: $(cat "$key_dir/cli-err")"; return 1; }
+  grep -qF 'value' "$key_dir/cli-err" || { echo "the error is not a validation error of the value: $(cat "$key_dir/cli-err")"; return 1; }
 }
 
 # 049-S5: a token with the scope helpdesk:ticket:write only cannot reply. The result is 403 insufficient_scope,
