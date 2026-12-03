@@ -1,0 +1,10 @@
+services:
+  app:
+    environment:
+      HELPDESK_WEBFORM__CHALLENGE_KEY_FILE: /run/secrets/helpdesk_webform_key
+    secrets:
+      - helpdesk_webform_key
+
+secrets:
+  helpdesk_webform_key:
+    file: ${HELPDESK_WEBFORM_KEY_FILE:?Set HELPDESK_WEBFORM_KEY_FILE in the env file}

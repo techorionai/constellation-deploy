@@ -23,7 +23,18 @@ extra_env_file=tests/.smoke-extra.env
 key_dir=""
 failures=()
 
+# After 026-S2, webform_on is 1. Later calls then keep compose.webform.yaml, so Compose does not recreate the
+# helpdesk with the web form off. A call that gives its own -f option keeps its own files.
+webform_on=0
 dc() {
+  local arg
+  if [ "$webform_on" = "1" ]; then
+    for arg in "$@"; do
+      [ "$arg" = "-f" ] && { docker compose -p "$project" --env-file "$env_file" "$@"; return; }
+    done
+    docker compose -p "$project" --env-file "$env_file" -f compose.yaml -f compose.webform.yaml "$@"
+    return
+  fi
   docker compose -p "$project" --env-file "$env_file" "$@"
 }
 
@@ -1706,11 +1717,13 @@ test_webform_off() {
 # The same proof gives 422 invalid_proof. A ticket with the channel web and an sla field exists.
 test_webform_submit() {
   local subject email proof body out token items
+  require_jq || return 1
   if ! dc -f compose.yaml -f compose.webform.yaml up -d --wait helpdesk >/dev/null 2>&1; then
     echo "docker compose up with compose.webform.yaml failed"
     dc logs --tail 30 helpdesk
     return 1
   fi
+  webform_on=1
   poll 120 helpdesk_healthy || { echo "helpdesk is not healthy with the web form"; dc logs --tail 30 helpdesk; return 1; }
   poll 120 helpdesk_ready || { echo "helpdesk /readyz is not 200 with the web form"; dc logs --tail 30 helpdesk; return 1; }
   subject="Web form smoke $(random_hex 6)"
@@ -1728,11 +1741,11 @@ test_webform_submit() {
   token="$(client_token smoke_helpdesk helpdesk "helpdesk:ticket:read")" || { echo "$token"; return 1; }
   out="$(net_http helpdesk 8080 GET "/v1/tickets?pageSize=50" "$token" application/json)"
   [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "GET /v1/tickets gave: $out"; return 1; }
-  # Put each ticket on its own line. Take the ticket with the subject of this check.
-  items="$(printf '%s\n' "$out" | http_body_of | tr -d ' \n' | sed 's/{"id":/\n&/g' | grep -F "\"subject\":\"$(printf '%s' "$subject" | tr -d ' ')\"")"
+  # Take the ticket with the subject of this check. Parse the list with jq.
+  items="$(printf '%s\n' "$out" | http_body_of | jq -c --arg s "$subject" '[.items[]? | select(.subject == $s)] | first // empty' 2>/dev/null)"
   [ -n "$items" ] || { echo "no ticket with the subject '$subject': $out"; return 1; }
-  printf '%s' "$items" | grep -qF '"channel":"web"' || { echo "the ticket has not the channel web: $items"; return 1; }
-  printf '%s' "$items" | grep -qF '"sla":{' || { echo "the ticket has no sla field: $items"; return 1; }
+  [ "$(printf '%s' "$items" | jq -r '.channel // empty')" = "web" ] || { echo "the ticket has not the channel web: $items"; return 1; }
+  [ "$(printf '%s' "$items" | jq -r '.sla | type')" = "object" ] || { echo "the ticket has no sla field: $items"; return 1; }
 }
 
 # 026-S3: SlaPolicies_list gives the 4 policies.

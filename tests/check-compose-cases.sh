@@ -196,12 +196,37 @@ tmp="$(mktemp -d)"
 cp "$repo_root/tests/smoke.env" "$tmp/env"
 c1_output="$(email_config "$tmp/env")"
 c1_ok=1
-for pair in 'HELPDESK_EMAIL__URL: http://email:8080' 'HELPDESK_EMAIL__FROM: support@example.com' 'HELPDESK_DATABASE__MAX_CONNS: "12"'; do
+for pair in 'HELPDESK_EMAIL__URL: http://email:8080' 'HELPDESK_EMAIL__FROM: support@example.com' 'HELPDESK_DATABASE__MAX_CONNS: "13"'; do
   printf '%s
 ' "$c1_output" | grep -qF "$pair" || { echo "FAIL: 025-C1: missing $pair"; c1_ok=0; }
 done
 if [ "$c1_ok" -eq 1 ]; then
   echo "ok: 025-C1: the helpdesk has the email settings"
+else
+  failed=1
+fi
+rm -rf "$tmp"
+tmp=""
+
+# Plan 026 C3: compose.yaml passes the 2 SLA variables to the helpdesk, and the web form is off.
+tmp="$(mktemp -d)"
+cp "$repo_root/tests/smoke.env" "$tmp/env"
+printf 'HELPDESK_SLA_POLL_INTERVAL=45s
+HELPDESK_SLA_BATCH_SIZE=500
+' >> "$tmp/env"
+c3_output="$(email_config "$tmp/env")"
+c3_ok=1
+for pair in 'HELPDESK_SLA__POLL_INTERVAL: 45s' 'HELPDESK_SLA__BATCH_SIZE: "500"'; do
+  printf '%s
+' "$c3_output" | grep -qF "$pair" || { echo "FAIL: 026-C3: missing $pair"; c3_ok=0; }
+done
+if printf '%s
+' "$c3_output" | grep -qF 'HELPDESK_WEBFORM__ENABLED'; then
+  echo "FAIL: 026-C3: compose.yaml sets HELPDESK_WEBFORM__ENABLED"
+  c3_ok=0
+fi
+if [ "$c3_ok" -eq 1 ]; then
+  echo "ok: 026-C3: the helpdesk has the SLA settings and the web form is off"
 else
   failed=1
 fi
