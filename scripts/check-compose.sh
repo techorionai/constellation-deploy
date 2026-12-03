@@ -16,6 +16,10 @@
 # Check 16: in .env.example, HELPDESK_INBOUND_ADDRESSES is empty or a comma list of email addresses. A warning shows
 # if it is set and EMAIL_INBOUND_ENABLED is not "true". HELPDESK_INBOUND_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR is empty
 # or an integer from 1 to 1000. HELPDESK_INBOUND_MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR is empty or an integer from 1 to 100000.
+# Check 17: in .env.example, the web form and SLA variables of the helpdesk are empty or in range. A commented line
+# counts as not set. HELPDESK_WEBFORM_KEY_FILE is a path and is not tested.
+# Check 18: compose.yaml does not set HELPDESK_WEBFORM__ENABLED. compose.webform.yaml sets the challenge key only as a file.
+# HELPDESK_DATABASE__MAX_CONNS in compose.yaml is 13 or more. docker compose config works with compose.webform.yaml.
 # Each failed check prints "ERROR: <check>: <file or value>". The exit code is 1.
 set -u
 
@@ -37,6 +41,7 @@ has_cr() {
 
 compose_file="$folder/compose.yaml"
 ses_file="$folder/compose.ses.yaml"
+webform_file="$folder/compose.webform.yaml"
 example_file="$folder/.env.example"
 provider_tmp=""
 
@@ -64,6 +69,11 @@ else
   if [ -f "$ses_file" ] && ! (cd "$folder" && CONSTELLATION_ENV_FILE=.env.example \
     docker compose --env-file .env.example -f compose.yaml -f compose.ses.yaml --profile '*' config --quiet); then
     fail compose-config "compose.ses.yaml"
+  fi
+  if [ -f "$webform_file" ] && ! (cd "$folder" && CONSTELLATION_ENV_FILE=.env.example \
+    HELPDESK_WEBFORM_KEY_FILE="${HELPDESK_WEBFORM_KEY_FILE:-./secrets/helpdesk-webform-key}" \
+    docker compose --env-file .env.example -f compose.yaml -f compose.webform.yaml --profile '*' config --quiet); then
+    fail compose-config "compose.webform.yaml"
   fi
 fi
 
@@ -139,7 +149,7 @@ fi
 
 # 5. Each password, secret, token, and key in .env.example is a placeholder.
 # The variable name has the word PASSWORD, SECRET, TOKEN, or KEY between underscores.
-# 21 exact names hold no secret (BACKUP_S3_ACCESS_KEY_ID_FILE and BACKUP_S3_SECRET_ACCESS_KEY_FILE are paths): IDENTITY_MASTER_KEY_FILE, EVENTS_CLIENT_KEY_FILE, AUDIT_CLIENT_KEY_FILE, HELPDESK_CLIENT_KEY_FILE,
+# 22 exact names hold no secret (BACKUP_S3_ACCESS_KEY_ID_FILE and BACKUP_S3_SECRET_ACCESS_KEY_FILE are paths): IDENTITY_MASTER_KEY_FILE, EVENTS_CLIENT_KEY_FILE, AUDIT_CLIENT_KEY_FILE, HELPDESK_CLIENT_KEY_FILE, HELPDESK_WEBFORM_KEY_FILE,
 # EMAIL_CLIENT_KEY_FILE, EMAIL_SECRETS_MASTER_KEY_FILE, and EVENTS_SECRETS_MASTER_KEY_FILE (paths), IDENTITY_MASTER_KEY_ID, EVENTS_CLIENT_KEY_ID,
 # AUDIT_CLIENT_KEY_ID, HELPDESK_CLIENT_KEY_ID, EMAIL_CLIENT_KEY_ID, EMAIL_SECRETS_MASTER_KEY_ID, and
 # EVENTS_SECRETS_MASTER_KEY_ID (identifiers). PAGER_CLIENT_KEY_FILE and PAGER_GRAFANA_TOKEN_FILE (paths) and PAGER_CLIENT_KEY_ID (identifier) are also exempt. So are PAGER_SECRETS_MASTER_KEY_FILE (path) and PAGER_SECRETS_MASTER_KEY_ID (identifier). They can have any value. No other name is exempt.
@@ -149,7 +159,7 @@ if [ -f "$example_file" ]; then
     name="${line%%=*}"
     value="${line#*=}"
     case "$name" in
-      IDENTITY_MASTER_KEY_FILE | IDENTITY_MASTER_KEY_ID | EVENTS_CLIENT_KEY_FILE | EVENTS_CLIENT_KEY_ID | AUDIT_CLIENT_KEY_FILE | AUDIT_CLIENT_KEY_ID | HELPDESK_CLIENT_KEY_FILE | HELPDESK_CLIENT_KEY_ID | EMAIL_CLIENT_KEY_FILE | EMAIL_CLIENT_KEY_ID | EMAIL_SECRETS_MASTER_KEY_FILE | EMAIL_SECRETS_MASTER_KEY_ID | EVENTS_SECRETS_MASTER_KEY_FILE | EVENTS_SECRETS_MASTER_KEY_ID | PAGER_CLIENT_KEY_FILE | PAGER_CLIENT_KEY_ID | PAGER_GRAFANA_TOKEN_FILE | PAGER_SECRETS_MASTER_KEY_FILE | PAGER_SECRETS_MASTER_KEY_ID | BACKUP_S3_ACCESS_KEY_ID_FILE | BACKUP_S3_SECRET_ACCESS_KEY_FILE) continue ;;
+      IDENTITY_MASTER_KEY_FILE | IDENTITY_MASTER_KEY_ID | EVENTS_CLIENT_KEY_FILE | EVENTS_CLIENT_KEY_ID | AUDIT_CLIENT_KEY_FILE | AUDIT_CLIENT_KEY_ID | HELPDESK_CLIENT_KEY_FILE | HELPDESK_WEBFORM_KEY_FILE | HELPDESK_CLIENT_KEY_ID | EMAIL_CLIENT_KEY_FILE | EMAIL_CLIENT_KEY_ID | EMAIL_SECRETS_MASTER_KEY_FILE | EMAIL_SECRETS_MASTER_KEY_ID | EVENTS_SECRETS_MASTER_KEY_FILE | EVENTS_SECRETS_MASTER_KEY_ID | PAGER_CLIENT_KEY_FILE | PAGER_CLIENT_KEY_ID | PAGER_GRAFANA_TOKEN_FILE | PAGER_SECRETS_MASTER_KEY_FILE | PAGER_SECRETS_MASTER_KEY_ID | BACKUP_S3_ACCESS_KEY_ID_FILE | BACKUP_S3_SECRET_ACCESS_KEY_FILE) continue ;;
     esac
     if [ "$value" != "change-me" ]; then
       fail example-secret "$name"
@@ -546,6 +556,63 @@ if [ -f "$example_file" ]; then
       fi
     fi
   done
+fi
+
+# 17. The web form and SLA variables of the helpdesk in .env.example. A commented line counts as not set.
+if [ -f "$example_file" ]; then
+  for range_pair in "HELPDESK_WEBFORM_CHALLENGE_MAX_NUMBER:1000:10000000" "HELPDESK_WEBFORM_CHALLENGE_IP_LIMIT_PER_MINUTE:1:10000" \
+    "HELPDESK_WEBFORM_SUBMIT_IP_LIMIT_PER_HOUR:1:10000" "HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR:1:1000" \
+    "HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_HOUR:1:100000" "HELPDESK_SLA_BATCH_SIZE:1:1000"; do
+    IFS=: read -r range_name range_min range_max <<< "$range_pair"
+    range_value="$(example_value "$range_name")"
+    if [ -n "$range_value" ]; then
+      if ! [[ "$range_value" =~ ^[0-9]+$ ]] || [ "${#range_value}" -gt 8 ] || [ "$range_value" -lt "$range_min" ] || [ "$range_value" -gt "$range_max" ]; then
+        fail helpdesk-webform "$range_name is '$range_value'. It must be empty or an integer from $range_min to $range_max"
+      fi
+    fi
+  done
+  for duration_name in HELPDESK_WEBFORM_CHALLENGE_TTL HELPDESK_SLA_POLL_INTERVAL; do
+    duration_value="$(example_value "$duration_name")"
+    if [ -n "$duration_value" ] && ! [[ "$duration_value" =~ ^[0-9]+(s|m|h)$ ]]; then
+      fail helpdesk-webform "$duration_name is '$duration_value'. It must be empty or a duration such as 30s, 10m, or 1h"
+    fi
+  done
+fi
+
+# 18. The web form is off in compose.yaml. The challenge key is a file in compose.webform.yaml. The helpdesk pool has
+# 13 connections or more (the pool of 12 plus the SLA worker). A value of the form ${VAR:-N} counts as N.
+if [ -f "$compose_file" ] && grep -qE '^  helpdesk:' "$compose_file"; then
+  if grep -qE '^[[:space:]]+HELPDESK_WEBFORM__ENABLED:' "$compose_file"; then
+    fail helpdesk-webform "compose.yaml sets HELPDESK_WEBFORM__ENABLED. Only compose.webform.yaml turns the web form on"
+  fi
+  helpdesk_conns="$(tr -d '\r' < "$compose_file" | awk '
+    /^[a-z]/ { top = $0; sub(/:.*/, "", top); next }
+    top != "services" { next }
+    /^  [a-z][a-z0-9_-]*:/ { svc = $0; sub(/^  /, "", svc); sub(/:.*/, "", svc); next }
+    svc == "helpdesk" && /^      HELPDESK_DATABASE__MAX_CONNS:/ {
+      v = $0; sub(/^[^:]*:/, "", v); sub(/[[:space:]]*#.*/, "", v); gsub(/["\047[:space:]]/, "", v)
+      if (match(v, /:-[0-9]+\}/)) v = substr(v, RSTART + 2, RLENGTH - 3)
+      print v
+    }
+  ')"
+  case "$helpdesk_conns" in
+    "" | *[!0-9]*)
+      fail helpdesk-pool "HELPDESK_DATABASE__MAX_CONNS (${helpdesk_conns:-none}) is not a number"
+      ;;
+    *)
+      if [ "$helpdesk_conns" -lt 13 ]; then
+        fail helpdesk-pool "HELPDESK_DATABASE__MAX_CONNS is $helpdesk_conns. The minimum is 13"
+      fi
+      ;;
+  esac
+fi
+if [ -f "$webform_file" ]; then
+  if grep -qE '^[[:space:]]+HELPDESK_WEBFORM__CHALLENGE_KEY:' "$webform_file"; then
+    fail helpdesk-webform "compose.webform.yaml sets HELPDESK_WEBFORM__CHALLENGE_KEY as a value. Use HELPDESK_WEBFORM__CHALLENGE_KEY_FILE"
+  fi
+  if ! grep -qE '^[[:space:]]+HELPDESK_WEBFORM__CHALLENGE_KEY_FILE: /run/secrets/' "$webform_file"; then
+    fail helpdesk-webform "compose.webform.yaml does not set HELPDESK_WEBFORM__CHALLENGE_KEY_FILE to a secret file"
+  fi
 fi
 
 if [ "$failed" -ne 0 ]; then

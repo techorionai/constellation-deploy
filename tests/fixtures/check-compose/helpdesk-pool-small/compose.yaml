@@ -1,0 +1,5 @@
+services:
+  helpdesk:
+    image: ghcr.io/techorionai/constellation-helpdesk:0.12.0
+    environment:
+      HELPDESK_DATABASE__MAX_CONNS: "12"
