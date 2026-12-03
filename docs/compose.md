@@ -13,17 +13,18 @@
 1. Copy the example file: `cp .env.example .env`.
 2. Protect the file: `chmod 600 .env`.
 3. Replace each `change-me` value in `.env` with a new password. To make a password, run `openssl rand -base64 32`. The containers reject the placeholder `change-me` and each password with fewer than 12 characters, and they do not start. This includes `GRAFANA_SECRET_KEY`. Set `IDENTITY_DB_PASSWORD_URLENCODED` to the URL-encoded form of `IDENTITY_DB_PASSWORD`. A password from `openssl rand -base64 32` can have the characters `+`, `/`, and `=`, so encode it. Set `BACKUP_AGE_RECIPIENT` to the public key of an age key pair (see "Backup and restore"). The service `backup` does not start with the value `change-me`.
-4. Make the master key of identity (see "Identity"). Make the master key of the email service (see "Email service") and the master key of the pager (see "Pager service") too:
+4. Make the master key of identity (see "Identity"). Make the master key of the events service (see "Events service"), the master key of the email service (see "Email service"), and the master key of the pager (see "Pager service") too. The events service does not start without its master key:
 
    ```sh
    install -d -m 0700 secrets
    chmod 0700 secrets
    openssl rand -base64 32 > secrets/identity-master-key
+   openssl rand -base64 32 > secrets/events-master-key
    openssl rand -base64 32 > secrets/email-master-key
    openssl rand -base64 32 > secrets/pager-master-key
    ```
 
-   Then set the owner and the mode of the files (see "Master key", "Email service", and "Pager service").
+   Then set the owner and the mode of the files (see "Master key", "Events service", "Email service", and "Pager service").
 
 5. Make the client keys of the events, audit, helpdesk, email, and pager services, the public client of the helpdesk UI, and the clients file of identity (see "Service clients" and "Public clients"). Run this step before `docker compose up -d`. Without the clients file, identity does not start, and Docker makes no directory at the missing path.
 
@@ -38,7 +39,7 @@
 
    The last command reads `HELPDESK_PUBLIC_BASE_URL` from `.env`. Set it in `.env` first. The command removes quotes and CR characters from the value. The script refuses a value that is not a correct base URL. The default value `http://localhost:8081` is for local use only. For a public install, set the real `https://` URL first, because the script cannot change an entry later.
 
-   Then set the owner of the key as the script prints (`sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem secrets/pager-client-key.pem secrets/pager-master-key`). On Docker Desktop, use the fallback in "Service clients".
+   Then set the owner of the key as the script prints (`sudo chown 65532:65532 secrets/events-client-key.pem secrets/audit-client-key.pem secrets/helpdesk-client-key.pem secrets/email-client-key.pem secrets/pager-client-key.pem secrets/pager-master-key`). Set the owner of `secrets/events-master-key` the same way and use `chmod 0400` on it. On Docker Desktop, use the fallback in "Service clients".
 
    Make the intake token of Grafana for the pager (see "Pager service"):
 
@@ -161,7 +162,7 @@ Limit: Loki, Tempo, Prometheus, and the collector have no authentication. A plat
 
 ## Identity
 
-The service `identity` is the identity provider of the platform. It uses the image `ghcr.io/techorionai/constellation-identity:0.10.1`. It uses the database `identity` and the Valkey user `identity` that the provisioning services make from the name `identity` in `CONSTELLATION_SERVICES`.
+The service `identity` is the identity provider of the platform. It uses the image `ghcr.io/techorionai/constellation-identity:0.11.0`. It uses the database `identity` and the Valkey user `identity` that the provisioning services make from the name `identity` in `CONSTELLATION_SERVICES`.
 
 ### Master key
 
@@ -275,6 +276,14 @@ docker compose exec identity /identity setup-link
 
 The command prints the link and deletes the earlier unused links. Run it again to get a new link. If an admin exists, it prints an error. Do not put the link in a log, a ticket, or a chat.
 
+The first admin has the role `identity:admin` only. To use the helpdesk UI, give the admin a helpdesk role. Run the command after the service `helpdesk` is `healthy`, because the role must be in the manifest that the helpdesk published:
+
+```sh
+docker compose exec identity /identity assign-role <admin email> helpdesk:admin
+```
+
+The command prints `assigned`, or `already assigned` if the user has the role. It exits with 1 and prints the reason if the user or the role does not exist. The command `list-roles <email>` shows the roles of a user. On Git Bash for Windows, put `MSYS_NO_PATHCONV=1` before the command, because Git Bash changes an argument that starts with `/`.
+
 ## Events service
 
 The service `events` is the events service of the platform. It uses the image `ghcr.io/techorionai/constellation-events:0.3.2`, the database `events`, and the Valkey user `events`. It has no published port. Only services on the network `services` call it. Its admin port `9090` is not published.
@@ -379,7 +388,13 @@ The helpdesk sends the reply of an agent to the customer by email, through the e
 
 The permission `helpdesk:ticket:reply` lets a principal send a reply. The role `support_agent` has it. The role `viewer` does not have it. The helpdesk client needs the role `email:sender` in `secrets/identity-clients.yaml`. Without it, each reply fails with a token error, and the helpdesk tries again until `HELPDESK_REPLIES__MAX_AGE` (2 hours).
 
-The install makes no sender rule. An email admin makes it. Without the rule, each reply fails with the kind `sender_not_allowed`. Make the rule for the app `helpdesk` and the address `HELPDESK_EMAIL_FROM` with a token of the email service that has the scope `email:sender:write`. The helpdesk sends from one address only, so the rule has the kind `address`. Do not use the kind `domain` for the helpdesk. With a `domain` rule, a helpdesk token can send email from all addresses of the domain. The example uses the address `support@example.com`:
+The install makes no sender rule. An email admin makes it. Without the rule, each reply fails with the kind `sender_not_allowed`. Make the rule for the app `helpdesk` and the address `HELPDESK_EMAIL_FROM`. The helpdesk sends from one address only, so the rule has the kind `address`. Do not use the kind `domain` for the helpdesk. With a `domain` rule, a helpdesk token can send email from all addresses of the domain. The example uses the address `support@example.com`:
+
+```sh
+docker compose run --rm --no-deps -T email sender-rules create --app helpdesk --kind address --value support@example.com
+```
+
+The command prints `created <id>`, or `exists <id>` if the rule exists. Use `--no-deps` so that Compose does not check the dependencies again on a stack that runs. The command `sender-rules list --app helpdesk` shows the rules, and `sender-rules delete --id <id>` deletes one. The second way is the email API with a token that has the scope `email:sender:write`:
 
 ```sh
 curl -fsS -X POST http://<email host>:8080/v1/sender-rules \
@@ -387,7 +402,7 @@ curl -fsS -X POST http://<email host>:8080/v1/sender-rules \
   -d '{"app":"helpdesk","kind":"address","value":"support@example.com"}'
 ```
 
-The email service has no published port in the default install. Use a port forward, or run the call from a container in the network `services`.
+The email service has no published port in the default install. For the API call, use a port forward, or run the call from a container in the network `services`.
 
 The subject of a reply is `Re: <ticket subject> [#<number>]`. The token `[#<number>]` lets the inbound path find the ticket when a mail client drops the headers.
 
@@ -422,7 +437,7 @@ The helpdesk image serves a web UI for support agents and viewers. The UI is at 
 - Set `HELPDESK_PUBLIC_BASE_URL` in `.env`. Then make the public client with the value of that variable: `bash scripts/new-public-client.sh helpdesk-ui helpdesk <HELPDESK_PUBLIC_BASE_URL>` (see "Public clients"). `compose.yaml` sets `HELPDESK_UI__CLIENT_ID` to `helpdesk-ui`. The client ID in the clients file must be the same. Do not use another ID in the command, because the UI and identity then do not match and the login fails. If you must use another ID, change `HELPDESK_UI__CLIENT_ID` in `compose.yaml` to the same value.
 - The redirect URI must be equal to `<HELPDESK_PUBLIC_BASE_URL>/auth/callback`. If you change `HELPDESK_PUBLIC_BASE_URL`, change the entry in the clients file and restart identity. Identity reads the clients file at the start only. The script refuses to add a client that exists. Delete the old `helpdesk-ui` entry from the clients file by hand and then run the script again. A loopback entry (`http://localhost:8081/auth/callback`) that stays in the clients file of a public install lets a local process on the machine of a user get a login code. Replace it, and then restart identity.
 - `IDENTITY_ISSUER` must be a URL that the browser can open. The Content Security Policy of the UI allows `connect-src` to the helpdesk origin and the origin of the issuer.
-- Give the role `helpdesk:support_agent`, `helpdesk:viewer`, or `helpdesk:admin` to a user with the operation `UserRoles_assign` of identity. A user with no helpdesk role gets `invalid_scope` at the login. After an upgrade to the image `0.12.0`, no user has the role `helpdesk:admin`. Give it to the users who change the SLA policies.
+- Give the role `helpdesk:support_agent`, `helpdesk:viewer`, or `helpdesk:admin` to a user with the command `docker compose exec identity /identity assign-role <email> helpdesk:<role>`. Run it after the service `helpdesk` is `healthy`. The second way is the operation `UserRoles_assign` of identity, with the token of an admin. The user must log in again after the change, because a token that was issued before the change does not have the new scopes. A user with no helpdesk role gets `invalid_scope` at the login. After an upgrade to the image `0.12.0`, no user has the role `helpdesk:admin`. Give it to the users who change the SLA policies.
 - Open `<HELPDESK_PUBLIC_BASE_URL>/` in a browser to use the UI.
 - Routes of the helpdesk port: the API is on `/v1/` and `/v1`. The MCP endpoint is `/mcp`. The MCP metadata is at `/.well-known/oauth-protected-resource/mcp`. The UI is on `/` and on all other paths. Other paths under `/.well-known/` give 404.
 - A TLS reverse proxy must forward all paths of the `HELPDESK_PUBLIC_BASE_URL` origin to the helpdesk. If it forwards only `/v1/` and `/mcp`, the UI and `/auth/callback` do not work.
@@ -466,7 +481,7 @@ The override file sets `HELPDESK_WEBFORM__ENABLED` to `true` and `HELPDESK_WEBFO
 
 ## Email service
 
-The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.5.0`, the database `email`, and the Valkey user `email`. It publishes no host port. The override file `compose.ses.yaml` publishes `${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}` for the SES notification endpoint (see "SES provider"). Callers are in the network `services`. The service is also on the network `mail`, which it shares only with Mailpit. The admin port `9090` is not published.
+The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.6.0`, the database `email`, and the Valkey user `email`. It publishes no host port. The override file `compose.ses.yaml` publishes `${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}` for the SES notification endpoint (see "SES provider"). Callers are in the network `services`. The service is also on the network `mail`, which it shares only with Mailpit. The admin port `9090` is not published.
 
 The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` selects the provider with config only. The default is `EMAIL_PROVIDER=smtp`. The providers are `smtp` and `ses`. A change of the provider is a change of config, not of code (see "Select the email provider"). `compose.yaml` requires no variable of one provider, so `docker compose config` works for both providers. The email service checks the variables of the selected provider at start and names a missing variable.
 
@@ -673,6 +688,8 @@ Open the UI at `http://127.0.0.1:8025` to see each email that the service sent. 
 
 See "Upgrade from v0.10.0 to v0.11.0". The smoke test makes the clients `smoke_email` (role `email:sender`) and `smoke_email_admin` (role `email:admin`). The admin makes a sender rule and a template. The sender sends the template to Mailpit, and the test reads the message from the Mailpit API. Then it examines the audit entry, the 7 event types, the denied cases, the refusal of the inbound read API, the secrets store, and the logs (checks E1 to E16).
 
+The checks 027-S1 to 027-S6 run the commands `assign-role` and `list-roles` of identity and `sender-rules create` and `sender-rules list` of the email service. They examine the output, the repeat of a command, the unknown role, and the invalid value. The email image of this release is `0.6.0` and the identity image is `0.11.0`.
+
 ## Pager service
 
 The pager receives alerts from Grafana and from services, groups them, and tracks the acknowledge and resolve steps. The image is `ghcr.io/techorionai/constellation-pager:0.2.0`. The service has no published port (the callers are in the Compose networks). To reach the API from the host, use a port forward.
@@ -698,7 +715,13 @@ On Docker Desktop, use `chmod 0444` on the file and keep the mode `0700` on the 
 
 The pager sends email through the email service at `http://email:8080`. `compose.yaml` sets `PAGER_EMAIL__URL` and `PAGER_EMAIL__ALLOW_INSECURE_HTTP`, as for the other internal clients. The pager does not start without `PAGER_EMAIL__URL` and `PAGER_EMAIL__FROM`. `PAGER_EMAIL__FROM` comes from `PAGER_EMAIL_FROM` in `.env`. The default is `pager@example.com`. The domain `example.com` cannot send real mail, so set your own address.
 
-The install makes no sender rule. A sender rule allows a real address, so an email admin makes it. Without the rule, each email send fails with `permanent_rejection` and the kind `sender_not_allowed`. Make the rule for the app `pager` and the address `PAGER_EMAIL_FROM` with a token of the email service that has the scope `email:sender:write`. The pager sends from one address only, so the rule has the kind `address`. Do not use the kind `domain` for the pager. With a `domain` rule, a pager token can send email from all addresses of the domain. The example uses the address `pager@example.com`:
+The install makes no sender rule. A sender rule allows a real address, so an email admin makes it. Without the rule, each email send fails with `permanent_rejection` and the kind `sender_not_allowed`. Make the rule for the app `pager` and the address `PAGER_EMAIL_FROM`. The pager sends from one address only, so the rule has the kind `address`. Do not use the kind `domain` for the pager. With a `domain` rule, a pager token can send email from all addresses of the domain. The example uses the address `pager@example.com`:
+
+```sh
+docker compose run --rm --no-deps -T email sender-rules create --app pager --kind address --value pager@example.com
+```
+
+The command prints `created <id>`, or `exists <id>` if the rule exists. Use `--no-deps` so that Compose does not check the dependencies again on a stack that runs. The second way is the email API with a token that has the scope `email:sender:write`:
 
 ```sh
 curl -fsS -X POST http://<email host>:8080/v1/sender-rules \
@@ -706,7 +729,7 @@ curl -fsS -X POST http://<email host>:8080/v1/sender-rules \
   -d '{"app":"pager","kind":"address","value":"pager@example.com"}'
 ```
 
-The email service has no published port in the default install. Use a port forward, or run the call from a container in the network `services`. The pager client also needs the role `email:sender` in `secrets/identity-clients.yaml`. Without it, each email send fails with the kind `denied`.
+The email service has no published port in the default install. For the API call, use a port forward, or run the call from a container in the network `services`. The pager client also needs the role `email:sender` in `secrets/identity-clients.yaml`. Without it, each email send fails with the kind `denied`.
 
 ### Webhook channels
 
@@ -1159,13 +1182,26 @@ The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
 
+## Upgrade from v0.19.x to v0.20.0
+
+The release `v0.20.0` changes the identity image from `0.10.1` to `0.11.0` and the email image from `0.5.0` to `0.6.0`. The new identity image has the commands `assign-role`, `revoke-role`, and `list-roles`. The new email image has the command `sender-rules` with the actions `create`, `list`, and `delete`. The release adds no setting. It also adds the events master key to the install steps. A stack that runs already has this key. Do these steps in this order:
+
+1. Get the files of the release `v0.20.0`.
+2. Run `docker compose pull` and `docker compose up -d`. If you use the web form, use the same two `-f` options as before (see "Web form in the helpdesk").
+3. If you need a role or a sender rule, run `assign-role` (see "First admin") and `sender-rules create` (see "Email replies" and "Email channels"). Each command is safe to run again.
+
+### Roll back to v0.19.x
+
+1. Get the files of the release `v0.19.x`. Run `docker compose up -d`. The files set the identity image `0.10.1` and the email image `0.5.0`.
+2. The roles and the sender rules that the commands made stay. The old images read the same tables.
+
 ## Upgrade from v0.18.x to v0.19.0
 
 The release `v0.19.0` changes the helpdesk image from `0.8.0` to `0.12.0`. The new helpdesk has SLA timers, the role `admin`, a public web form, and a hosted request form. `HELPDESK_DATABASE__MAX_CONNS` changes from 12 to 13. The web form stays off until you turn it on. Do these steps in this order:
 
 1. Get the files of the release `v0.19.0`.
 2. Run `docker compose pull` and `docker compose up -d`. The helpdesk runs the migrations `0005_sla` and `0006_web_form`. The SLA variables `HELPDESK_SLA_POLL_INTERVAL` and `HELPDESK_SLA_BATCH_SIZE` are optional.
-3. Give the role `helpdesk:admin` with the operation `UserRoles_assign` of identity to the users who change the SLA policies. No user has the role after the upgrade. The UI asks for the scope `helpdesk:sla_policy:write`, so a user with no such role cannot open the page `/settings/sla`.
+3. Give the role `helpdesk:admin` to the users who change the SLA policies. The first way is the command `docker compose exec identity /identity assign-role <email> helpdesk:admin` (identity `0.11.0` or later). The second way is the operation `UserRoles_assign` of identity. No user has the role after the upgrade. The UI asks for the scope `helpdesk:sla_policy:write`, so a user with no such role cannot open the page `/settings/sla`.
 4. To turn on the web form, make the key, set `HELPDESK_WEBFORM_KEY_FILE` and the optional variables, and run `docker compose -f compose.yaml -f compose.webform.yaml up -d` (see "Web form in the helpdesk").
 
 ### Roll back to v0.18.x

@@ -4,3 +4,4 @@
 !.env.example
 tests/.smoke-extra.env
 secrets/
+backup-keys/

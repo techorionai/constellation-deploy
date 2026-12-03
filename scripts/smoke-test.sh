@@ -1928,6 +1928,90 @@ test_helpdesk_reply() {
   done
 }
 
+# Checks of plan 027 (test IDs 027-S1 to 027-S6): the subcommands assign-role and list-roles of identity and
+# sender-rules of the email service. They run after 049-S2, so the sender rule of the helpdesk exists. The
+# identity command runs in the identity container. The email command runs in a new container with no
+# dependencies (--no-deps), as an operator does it on a stack that runs.
+cli_role_email="smoke-cli-role@example.test"
+cli_rule_value="smoke-cli@example.test"
+
+# Run the email sender-rules command. Arguments: the arguments after "email". It writes the output to
+# $key_dir/cli-out and $key_dir/cli-err and gives the exit code of the command.
+email_cli() {
+  dc run --rm --no-deps -T email "$@" >"$key_dir/cli-out" 2>"$key_dir/cli-err"
+}
+
+# 027-S1: assign-role gives exit 0 and the output "assigned", with no note: line on stderr. A second run gives
+# "already assigned".
+test_cli_assign_role() {
+  local uid hex out
+  hex="$(openssl rand -hex 32 | tr -d '\r\n')"
+  uid="${hex:0:8}-${hex:8:4}-4${hex:13:3}-8${hex:17:3}-${hex:20:12}"
+  pg identity "$(envval IDENTITY_DB_PASSWORD)" identity -c "
+    INSERT INTO users (id, email, name, status, created_at, updated_at)
+      VALUES ('$uid', '$cli_role_email', 'Smoke cli role', 'active', now(), now());" >/dev/null ||
+    { echo "the insert of the user failed"; return 1; }
+  out="$(dc exec -T identity /identity assign-role "$cli_role_email" helpdesk:support_agent 2>"$key_dir/cli-err")" ||
+    { echo "assign-role failed: $out $(cat "$key_dir/cli-err")"; return 1; }
+  [ "$out" = "assigned" ] || { echo "assign-role gave '$out', not 'assigned'"; return 1; }
+  # The command writes log lines to stderr. A line that starts with "note:" gives a warning for a user that is not active.
+  ! grep -q '^note:' "$key_dir/cli-err" || { echo "assign-role wrote a note: $(cat "$key_dir/cli-err")"; return 1; }
+  out="$(dc exec -T identity /identity assign-role "$cli_role_email" helpdesk:support_agent 2>/dev/null)" ||
+    { echo "the second assign-role failed"; return 1; }
+  [ "$out" = "already assigned" ] || { echo "the second assign-role gave '$out', not 'already assigned'"; return 1; }
+}
+
+# 027-S2: list-roles has the role with the source api.
+test_cli_list_roles() {
+  local out
+  out="$(dc exec -T identity /identity list-roles "$cli_role_email" 2>/dev/null)" || { echo "list-roles failed"; return 1; }
+  printf '%s\n' "$out" | grep -qxF 'helpdesk:support_agent api' || { echo "list-roles gave: $out"; return 1; }
+}
+
+# 027-S3: sender-rules create gives "created <id>", then "exists <id>" with the same ID. The rule of 049-S2
+# gives "exists <id>" too.
+test_cli_sender_rule_create() {
+  local out first second
+  email_cli sender-rules create --app helpdesk --kind address --value "$cli_rule_value" ||
+    { echo "create failed: $(cat "$key_dir/cli-out" "$key_dir/cli-err")"; return 1; }
+  out="$(cat "$key_dir/cli-out")"
+  case "$out" in "created "*) first="${out#created }" ;; *) echo "create gave '$out'"; return 1 ;; esac
+  printf '%s' "$first" >"$key_dir/cli-rule-id"
+  email_cli sender-rules create --app helpdesk --kind address --value "$cli_rule_value" ||
+    { echo "the second create failed: $(cat "$key_dir/cli-out" "$key_dir/cli-err")"; return 1; }
+  second="$(cat "$key_dir/cli-out")"
+  [ "$second" = "exists $first" ] || { echo "the second create gave '$second', not 'exists $first'"; return 1; }
+  email_cli sender-rules create --app helpdesk --kind address --value "$(helpdesk_from)" ||
+    { echo "the create of the 049-S2 rule failed: $(cat "$key_dir/cli-out" "$key_dir/cli-err")"; return 1; }
+  [ "$(cut -d' ' -f1 "$key_dir/cli-out")" = "exists" ] || { echo "the 049-S2 rule gave: $(cat "$key_dir/cli-out")"; return 1; }
+}
+
+# 027-S4: sender-rules list has the line of the rule of 027-S3.
+test_cli_sender_rule_list() {
+  local id
+  id="$(cat "$key_dir/cli-rule-id" 2>/dev/null)"
+  [ -n "$id" ] || { echo "no rule ID from 027-S3"; return 1; }
+  email_cli sender-rules list --app helpdesk || { echo "list failed: $(cat "$key_dir/cli-err")"; return 1; }
+  grep -qxF "$id helpdesk address $cli_rule_value" "$key_dir/cli-out" || { echo "list gave: $(cat "$key_dir/cli-out")"; return 1; }
+}
+
+# 027-S5: assign-role with an unknown role gives exit 1 and the manifest text.
+test_cli_unknown_role() {
+  local code=0
+  dc exec -T identity /identity assign-role "$cli_role_email" helpdesk:missing >/dev/null 2>"$key_dir/cli-err" || code=$?
+  [ "$code" = "1" ] || { echo "assign-role with an unknown role gave exit code $code"; return 1; }
+  grep -qF 'not in a published manifest' "$key_dir/cli-err" || { echo "the error has no manifest text: $(cat "$key_dir/cli-err")"; return 1; }
+}
+
+# 027-S6: sender-rules create with a value that is not an address gives exit 1 and the validation text.
+test_cli_sender_rule_invalid() {
+  local code=0
+  email_cli sender-rules create --app helpdesk --kind address --value example.com || code=$?
+  [ "$code" = "1" ] || { echo "create with an invalid value gave exit code $code"; return 1; }
+  grep -q '^sender-rules create failed: ' "$key_dir/cli-err" || { echo "the error text is: $(cat "$key_dir/cli-err")"; return 1; }
+  grep -qF 'value' "$key_dir/cli-err" || { echo "the error is not a validation error of the value: $(cat "$key_dir/cli-err")"; return 1; }
+}
+
 # 049-S5: a token with the scope helpdesk:ticket:write only cannot reply. The result is 403 insufficient_scope,
 # and the audit database has one new denied entry of the action helpdesk:ticket:reply.
 test_helpdesk_reply_denied() {
@@ -3675,6 +3759,12 @@ run_check "S7: no secret in the helpdesk log" test_helpdesk_no_secret_in_logs
 run_check "S8: helpdesk port is on 127.0.0.1" test_helpdesk_port
 run_check "S9: a scope that the client does not have" test_helpdesk_invalid_scope
 run_check "049-S2: sender rule, ticket, reply in Mailpit, delivery status sent" test_helpdesk_reply
+run_check "027-S1: assign-role gives assigned, then already assigned" test_cli_assign_role
+run_check "027-S2: list-roles has the role with the source api" test_cli_list_roles
+run_check "027-S3: sender-rules create gives created, then exists, also for the rule of 049-S2" test_cli_sender_rule_create
+run_check "027-S4: sender-rules list has the new rule" test_cli_sender_rule_list
+run_check "027-S5: assign-role with an unknown role gives exit 1 and the manifest text" test_cli_unknown_role
+run_check "027-S6: sender-rules create with an invalid value gives exit 1" test_cli_sender_rule_invalid
 run_check "049-S5: a reply with no helpdesk:ticket:reply gives 403 and a denied entry" test_helpdesk_reply_denied
 run_check "049-S3: an inbound event with an unknown ID gives the outcome expired" test_helpdesk_inbound_event
 run_check "UI1: helpdesk serves the UI with the security headers" test_ui_root
