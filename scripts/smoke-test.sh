@@ -1941,7 +1941,7 @@ email_cli() {
   dc run --rm --no-deps -T email "$@" >"$key_dir/cli-out" 2>"$key_dir/cli-err"
 }
 
-# 027-S1: assign-role gives exit 0 and the output "assigned", with no note on stderr. A second run gives
+# 027-S1: assign-role gives exit 0 and the output "assigned", with no note: line on stderr. A second run gives
 # "already assigned".
 test_cli_assign_role() {
   local uid hex out
@@ -1954,7 +1954,8 @@ test_cli_assign_role() {
   out="$(dc exec -T identity /identity assign-role "$cli_role_email" helpdesk:support_agent 2>"$key_dir/cli-err")" ||
     { echo "assign-role failed: $out $(cat "$key_dir/cli-err")"; return 1; }
   [ "$out" = "assigned" ] || { echo "assign-role gave '$out', not 'assigned'"; return 1; }
-  [ ! -s "$key_dir/cli-err" ] || { echo "assign-role wrote to stderr: $(cat "$key_dir/cli-err")"; return 1; }
+  # The command writes log lines to stderr. A line that starts with "note:" gives a warning for a user that is not active.
+  ! grep -q '^note:' "$key_dir/cli-err" || { echo "assign-role wrote a note: $(cat "$key_dir/cli-err")"; return 1; }
   out="$(dc exec -T identity /identity assign-role "$cli_role_email" helpdesk:support_agent 2>/dev/null)" ||
     { echo "the second assign-role failed"; return 1; }
   [ "$out" = "already assigned" ] || { echo "the second assign-role gave '$out', not 'already assigned'"; return 1; }
