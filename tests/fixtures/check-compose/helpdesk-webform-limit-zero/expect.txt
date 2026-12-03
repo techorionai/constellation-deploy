@@ -1,0 +1,1 @@
+ERROR: helpdesk-webform: HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_HOUR is '0'

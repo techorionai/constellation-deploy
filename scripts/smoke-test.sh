@@ -23,7 +23,18 @@ extra_env_file=tests/.smoke-extra.env
 key_dir=""
 failures=()
 
+# After 026-S2, webform_on is 1. Later calls then keep compose.webform.yaml, so Compose does not recreate the
+# helpdesk with the web form off. A call that gives its own -f option keeps its own files.
+webform_on=0
 dc() {
+  local arg
+  if [ "$webform_on" = "1" ]; then
+    for arg in "$@"; do
+      [ "$arg" = "-f" ] && { docker compose -p "$project" --env-file "$env_file" "$@"; return; }
+    done
+    docker compose -p "$project" --env-file "$env_file" -f compose.yaml -f compose.webform.yaml "$@"
+    return
+  fi
   docker compose -p "$project" --env-file "$env_file" "$@"
 }
 
@@ -553,6 +564,9 @@ make_keys() {
   chmod 0444 "$key_dir/email-master-key"
   chmod 0444 "$key_dir/email-client-key.pem"
   chmod 0444 "$key_dir/helpdesk-client-key.pem"
+  # Plan 026 D6: the challenge key of the web form. The helpdesk reads it with the user 65532.
+  openssl rand -base64 48 > "$key_dir/helpdesk-webform-key" || return 1
+  chmod 0444 "$key_dir/helpdesk-webform-key"
   chmod 0444 "$key_dir/audit-client-key.pem"
   chmod 0444 "$key_dir/events-client-key.pem"
   # Docker on Windows needs a Windows path. Git Bash gives one with cygpath.
@@ -564,6 +578,7 @@ make_keys() {
   EVENTS_CLIENT_KEY_FILE="$host_dir/events-client-key.pem"
   AUDIT_CLIENT_KEY_FILE="$host_dir/audit-client-key.pem"
   HELPDESK_CLIENT_KEY_FILE="$host_dir/helpdesk-client-key.pem"
+  HELPDESK_WEBFORM_KEY_FILE="$host_dir/helpdesk-webform-key"
   EMAIL_CLIENT_KEY_FILE="$host_dir/email-client-key.pem"
   EMAIL_SECRETS_MASTER_KEY_FILE="$host_dir/email-master-key"
   EVENTS_SECRETS_MASTER_KEY_FILE="$host_dir/events-master-key"
@@ -581,7 +596,7 @@ make_keys() {
   BACKUP_AGE_IDENTITY_FILE="$host_dir/backup.agekey"
   export BACKUP_AGE_RECIPIENT BACKUP_AGE_IDENTITY_FILE
   export IDENTITY_MASTER_KEY_FILE EVENTS_CLIENT_KEY_FILE AUDIT_CLIENT_KEY_FILE HELPDESK_CLIENT_KEY_FILE IDENTITY_CLIENTS_PATH
-  export EMAIL_CLIENT_KEY_FILE EMAIL_SECRETS_MASTER_KEY_FILE EVENTS_SECRETS_MASTER_KEY_FILE
+  export EMAIL_CLIENT_KEY_FILE EMAIL_SECRETS_MASTER_KEY_FILE EVENTS_SECRETS_MASTER_KEY_FILE HELPDESK_WEBFORM_KEY_FILE
   export PAGER_CLIENT_KEY_FILE PAGER_GRAFANA_TOKEN_FILE PAGER_SECRETS_MASTER_KEY_FILE
 }
 
@@ -1645,6 +1660,134 @@ test_helpdesk_invalid_scope() {
   esac
 }
 
+# Plan 026. The web form checks. The text of a helpdesk request is in $key_dir/webform-subject.
+
+# The standard base64 of the text on stdin, with no line break.
+b64std() {
+  openssl base64 -A
+}
+
+# Solve a challenge by brute force. Arguments: the salt, the challenge, the maxnumber. The output is the number.
+# The smoke env file sets a small maxnumber (1000), so the loop is short.
+solve_challenge() {
+  local salt="$1" challenge="$2" max="$3" n=0 digest
+  while [ "$n" -le "$max" ]; do
+    digest="$(printf '%s%s' "$salt" "$n" | sha256sum | cut -d' ' -f1)"
+    if [ "$digest" = "$challenge" ]; then
+      printf '%s' "$n"
+      return 0
+    fi
+    n=$((n + 1))
+  done
+  return 1
+}
+
+# Get a challenge and make the proof. The output is the base64 proof. The return code is 1 on a failure.
+make_proof() {
+  local out status body salt challenge signature max number json
+  out="$(net_http helpdesk 8080 POST /v1/public/web-form/challenges "" application/json "{}")"
+  status="$(printf '%s\n' "$out" | http_status_of)"
+  if [ "$status" != "200" ]; then
+    echo "POST /v1/public/web-form/challenges gave: $out"
+    return 1
+  fi
+  body="$(printf '%s\n' "$out" | http_body_of)"
+  salt="$(printf '%s' "$body" | json_string salt)"
+  challenge="$(printf '%s' "$body" | json_string challenge)"
+  signature="$(printf '%s' "$body" | json_string signature)"
+  max="$(printf '%s' "$body" | grep -o '"maxnumber" *: *[0-9]*' | head -n 1 | sed 's/^[^:]*: *//')"
+  if [ -z "$salt" ] || [ -z "$challenge" ] || [ -z "$signature" ] || [ -z "$max" ]; then
+    echo "the challenge is not complete: $body"
+    return 1
+  fi
+  number="$(solve_challenge "$salt" "$challenge" "$max")" || { echo "no number solves the challenge: $body"; return 1; }
+  json="$(printf '{"algorithm":"SHA-256","challenge":"%s","number":%s,"salt":"%s","signature":"%s"}' \
+    "$challenge" "$number" "$salt" "$signature")"
+  printf '%s' "$json" | b64std
+}
+
+# 026-S1: with the base files, the web form is off. The challenge operation gives 404.
+test_webform_off() {
+  local out
+  out="$(net_http helpdesk 8080 POST /v1/public/web-form/challenges "" application/json "{}")"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "404" ] || { echo "the challenge operation gave: $out"; return 1; }
+}
+
+# 026-S2: the helpdesk starts again with compose.webform.yaml. A challenge, a solve, and a request give 202.
+# The same proof gives 422 invalid_proof. A ticket with the channel web and an sla field exists.
+test_webform_submit() {
+  local subject email proof body out token items
+  require_jq || return 1
+  if ! dc -f compose.yaml -f compose.webform.yaml up -d --wait helpdesk >/dev/null 2>&1; then
+    echo "docker compose up with compose.webform.yaml failed"
+    dc logs --tail 30 helpdesk
+    return 1
+  fi
+  webform_on=1
+  poll 120 helpdesk_healthy || { echo "helpdesk is not healthy with the web form"; dc logs --tail 30 helpdesk; return 1; }
+  poll 120 helpdesk_ready || { echo "helpdesk /readyz is not 200 with the web form"; dc logs --tail 30 helpdesk; return 1; }
+  subject="Web form smoke $(random_hex 6)"
+  email="smoke-web-$(random_hex 6)@example.test"
+  printf '%s' "$subject" > "$key_dir/webform-subject"
+  proof="$(make_proof)" || { echo "$proof"; return 1; }
+  body="$(printf '{"name":"Smoke Web","email":"%s","subject":"%s","text":"Smoke test request","proof":"%s"}' "$email" "$subject" "$proof")"
+  out="$(net_http helpdesk 8080 POST /v1/public/web-form/submissions "" application/json "$body")"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "202" ] || { echo "the first submission gave: $out"; return 1; }
+  out="$(net_http helpdesk 8080 POST /v1/public/web-form/submissions "" application/json "$body")"
+  if [ "$(printf '%s\n' "$out" | http_status_of)" != "422" ] || ! printf '%s' "$out" | grep -q 'invalid_proof'; then
+    echo "the same proof did not give 422 invalid_proof: $out"
+    return 1
+  fi
+  token="$(client_token smoke_helpdesk helpdesk "helpdesk:ticket:read")" || { echo "$token"; return 1; }
+  out="$(net_http helpdesk 8080 GET "/v1/tickets?pageSize=50" "$token" application/json)"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "GET /v1/tickets gave: $out"; return 1; }
+  # Take the ticket with the subject of this check. Parse the list with jq.
+  items="$(printf '%s\n' "$out" | http_body_of | jq -c --arg s "$subject" '[.items[]? | select(.subject == $s)] | first // empty' 2>/dev/null)"
+  [ -n "$items" ] || { echo "no ticket with the subject '$subject': $out"; return 1; }
+  [ "$(printf '%s' "$items" | jq -r '.channel // empty')" = "web" ] || { echo "the ticket has not the channel web: $items"; return 1; }
+  [ "$(printf '%s' "$items" | jq -r '.sla | type')" = "object" ] || { echo "the ticket has no sla field: $items"; return 1; }
+}
+
+# 026-S3: SlaPolicies_list gives the 4 policies.
+test_sla_policies_list() {
+  local token out body priority
+  token="$(client_token smoke_helpdesk helpdesk "helpdesk:ticket:read")" || { echo "$token"; return 1; }
+  out="$(net_http helpdesk 8080 GET /v1/sla-policies "$token" application/json)"
+  [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "GET /v1/sla-policies gave: $out"; return 1; }
+  body="$(printf '%s\n' "$out" | http_body_of | tr -d ' \n')"
+  [ "$(printf '%s' "$body" | grep -o '"priority":"[a-z]*"' | wc -l | tr -d ' ')" = "4" ] || { echo "not 4 policies: $body"; return 1; }
+  for priority in urgent high normal low; do
+    printf '%s' "$body" | grep -qF "\"priority\":\"$priority\"" || { echo "no policy $priority: $body"; return 1; }
+  done
+}
+
+# 026-S4: the audit service has the entry helpdesk:ticket:create with the channel web.
+test_webform_audit() {
+  wait_audit_rows 90 "service = 'helpdesk' AND action = 'helpdesk:ticket:create' AND result = 'success' AND details->>'channel' = 'web'" ||
+    { dc logs --tail 20 helpdesk; return 1; }
+}
+
+# 026-S5: the role support_agent cannot change the SLA policies. Identity refuses the scope helpdesk:sla_policy:write
+# with invalid_scope, or it gives a token with no helpdesk:sla_policy:write. Both results are safe.
+test_sla_write_scope_refused() {
+  local out payload
+  if out="$(client_token smoke_helpdesk helpdesk "helpdesk:sla_policy:write")"; then
+    # A JWT payload is base64url. The check reads the claims as text.
+    payload="$(printf '%s' "$out" | cut -d. -f2 | tr '_-' '/+')"
+    while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
+    payload="$(printf '%s' "$payload" | openssl base64 -d -A 2>/dev/null)"
+    if printf '%s' "$payload" | grep -qF 'helpdesk:sla_policy:write'; then
+      echo "the token of the support agent has helpdesk:sla_policy:write: $payload"
+      return 1
+    fi
+    return 0
+  fi
+  case "$out" in
+    "token request status 400, error invalid_scope") ;;
+    *) echo "unexpected result: $out"; return 1 ;;
+  esac
+}
+
 # The helpdesk UI checks (UI1 to UI8) use net_http from the container postgres. The output has the
 # status line, the headers, and the body.
 
@@ -1712,14 +1855,14 @@ test_ui_cors() {
   expect_header "$out" Access-Control-Allow-Origin "$base" || { echo "$out"; return 1; }
 }
 
-# UI5: identity accepts the authorization request of the UI and redirects to the login page.
+# UI5: identity accepts the authorization request of the UI (6 helpdesk scopes, plan 026 D11) and redirects to the login page.
 test_ui_authorize() {
   local out base scope code redirect
   base="$(envval HELPDESK_PUBLIC_BASE_URL)"
   redirect="$base/auth/callback"
   redirect="${redirect//:/%3A}"
   redirect="${redirect//\//%2F}"
-  scope="openid%20email%20profile%20offline_access%20helpdesk:ticket:read%20helpdesk:ticket:write%20helpdesk:ticket:reply%20helpdesk:customer:read%20helpdesk:customer:write"
+  scope="openid%20email%20profile%20offline_access%20helpdesk:ticket:read%20helpdesk:ticket:write%20helpdesk:ticket:reply%20helpdesk:customer:read%20helpdesk:customer:write%20helpdesk:sla_policy:write"
   out="$(net_http identity 8080 GET "/oauth/authorize?client_id=helpdesk-ui&redirect_uri=$redirect&response_type=code&scope=$scope&state=$(random_hex 16)&nonce=$(random_hex 16)&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256" "" text/plain)"
   code="$(printf '%s\n' "$out" | http_status_of)"
   case "$code" in
@@ -1963,7 +2106,7 @@ test_mcp_event() {
 test_mcp_catalog() {
   local token out item
   token="$(client_token smoke_helpdesk events "events:catalog:read")" || { echo "$token"; return 1; }
-  # The maximum of pageSize is 10 and the helpdesk has 5 types, so one page has all types.
+  # The maximum of pageSize is 10 and the helpdesk has 9 event types (plan 026 D8), so one page of 10 still has all types.
   out="$(net_http events 8080 GET "/v1/event-types?app=helpdesk&pageSize=10" "$token" application/json)"
   [ "$(printf '%s\n' "$out" | http_status_of)" = "200" ] || { echo "the event catalog gave: $out"; return 1; }
   # Put each item of the catalog on its own line, then take the item of the type. The data schema
@@ -1999,7 +2142,7 @@ test_mcp_denied() {
   wait_audit_rows 90 "service = 'helpdesk' AND action = 'helpdesk:ticket:create' AND result = 'denied' AND actor = 'smoke_helpdesk' AND details->>'channel' = 'mcp'"
 }
 
-# M6: tools/list has 11 tools (9 of helpdesk 0.7 and 2 of helpdesk 0.8). Each tool has its scope of the tools table of helpdesk#3 in _meta.
+# M6: tools/list has 13 tools (9 of helpdesk 0.7, 2 of helpdesk 0.8, and the 2 SLA tools of helpdesk 0.12.0). Each tool has its scope of the tools table of helpdesk#3 in _meta.
 test_mcp_tools() {
   local token out count pair tool scope items
   token="$(client_token smoke_helpdesk helpdesk "helpdesk:customer:write helpdesk:ticket:write helpdesk:ticket:read")" ||
@@ -2011,14 +2154,15 @@ test_mcp_tools() {
   count="$(printf '%s' "$out" | grep -o '"name" *: *"[a-z_]*"' | grep -c -E '"(list_ticket_messages|reply_to_ticket)"')"
   [ "$count" = "2" ] || { echo "tools/list has $count message tools, not 2: $out"; return 1; }
   count="$(printf '%s' "$out" | grep -o 'ai\.techorion\.constellation/requiredScopes' | wc -l | tr -d ' ')"
-  [ "$count" = "11" ] || { echo "$count tools have requiredScopes, not 11: $out"; return 1; }
+  [ "$count" = "13" ] || { echo "$count tools have requiredScopes, not 13: $out"; return 1; }
   # Put each tool on its own line. The _meta field is the first field of a tool.
   items="$(printf '%s' "$out" | sed 's/{"_meta":{"ai\.techorion/\n&/g')"
   for pair in list_customers:helpdesk:customer:read get_customer:helpdesk:customer:read \
     lookup_customer:helpdesk:customer:read create_customer:helpdesk:customer:write \
     update_customer:helpdesk:customer:write list_tickets:helpdesk:ticket:read \
     get_ticket:helpdesk:ticket:read create_ticket:helpdesk:ticket:write update_ticket:helpdesk:ticket:write \
-    list_ticket_messages:helpdesk:ticket:read reply_to_ticket:helpdesk:ticket:reply; do
+    list_ticket_messages:helpdesk:ticket:read reply_to_ticket:helpdesk:ticket:reply \
+    list_sla_policies:helpdesk:ticket:read update_sla_policy:helpdesk:sla_policy:write; do
     tool="${pair%%:*}"
     scope="${pair#*:}"
     printf '%s\n' "$items" | grep -F "/requiredScopes\":[\"$scope\"]" | grep -qF "\"name\":\"$tool\"" ||
@@ -3518,6 +3662,11 @@ run_check "I57: audit API refuses a request with no token" test_audit_no_token
 run_check "I54: AUDIT_STREAM_READER names another user" test_audit_reader_variable
 run_check "I61: no user can use audit.streams" test_no_audit_streams_access
 run_check "S1: helpdesk is healthy and ready" test_helpdesk_healthy
+run_check "026-S1: the web form is off with the base files" test_webform_off
+run_check "026-S2: the web form with compose.webform.yaml, 202, replay gives 422, ticket with channel web and sla" test_webform_submit
+run_check "026-S3: SlaPolicies_list gives 4 policies" test_sla_policies_list
+run_check "026-S4: the audit entry of the web ticket" test_webform_audit
+run_check "026-S5: the support agent has no helpdesk:sla_policy:write" test_sla_write_scope_refused
 run_check "S2: helpdesk Valkey ACL" test_helpdesk_acl
 run_check "S3, S4: helpdesk customer and ticket, audit entry" test_helpdesk_create
 run_check "S5: helpdesk event types in the catalog" test_helpdesk_event_types

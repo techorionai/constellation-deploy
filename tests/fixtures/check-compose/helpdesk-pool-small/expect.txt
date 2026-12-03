@@ -1,0 +1,1 @@
+ERROR: helpdesk-pool: HELPDESK_DATABASE__MAX_CONNS is 12. The minimum is 13

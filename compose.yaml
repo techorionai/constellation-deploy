@@ -406,7 +406,7 @@ services:
 
   helpdesk:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-helpdesk:0.8.0
+    image: ghcr.io/techorionai/constellation-helpdesk:0.12.0
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -423,7 +423,7 @@ services:
     environment:
       HELPDESK_DATABASE__URL: postgres://helpdesk:${HELPDESK_DB_PASSWORD_URLENCODED:?Set HELPDESK_DB_PASSWORD_URLENCODED}@postgres:5432/helpdesk?sslmode=disable
       HELPDESK_DATABASE__NAME: helpdesk
-      HELPDESK_DATABASE__MAX_CONNS: "12"
+      HELPDESK_DATABASE__MAX_CONNS: "13"
       HELPDESK_VALKEY__ADDRESS: valkey:6379
       HELPDESK_VALKEY__USERNAME: helpdesk
       HELPDESK_VALKEY__PASSWORD: ${HELPDESK_VALKEY_PASSWORD:?Set HELPDESK_VALKEY_PASSWORD in the env file}
@@ -469,6 +469,9 @@ services:
       # Empty means the image default (20 and 200).
       HELPDESK_INBOUND__MAX_NEW_TICKETS_PER_SENDER_PER_HOUR: ${HELPDESK_INBOUND_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR:-}
       HELPDESK_INBOUND__MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR: ${HELPDESK_INBOUND_MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR:-}
+      # SLA worker settings. Empty means the image default (30s and 100). See docs/compose.md.
+      HELPDESK_SLA__POLL_INTERVAL: ${HELPDESK_SLA_POLL_INTERVAL:-}
+      HELPDESK_SLA__BATCH_SIZE: ${HELPDESK_SLA_BATCH_SIZE:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     secrets:
       - helpdesk_client_key

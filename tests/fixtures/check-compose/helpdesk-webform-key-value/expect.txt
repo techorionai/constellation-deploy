@@ -1,0 +1,1 @@
+ERROR: helpdesk-webform: compose.webform.yaml sets HELPDESK_WEBFORM__CHALLENGE_KEY as a value

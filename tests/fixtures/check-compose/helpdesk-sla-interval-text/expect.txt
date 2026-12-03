@@ -1,0 +1,1 @@
+ERROR: helpdesk-webform: HELPDESK_SLA_POLL_INTERVAL is 'fast'

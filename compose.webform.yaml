@@ -1,0 +1,22 @@
+# Override file for the web form of the helpdesk. It turns the public web form on and adds the challenge key secret.
+# Use it with: docker compose -f compose.yaml -f compose.webform.yaml up -d
+# (see "Web form in the helpdesk" in docs/compose.md). compose.yaml keeps the web form off.
+# Set HELPDESK_WEBFORM_KEY_FILE in the env file. Empty variables use the default of the image.
+services:
+  helpdesk:
+    environment:
+      HELPDESK_WEBFORM__ENABLED: "true"
+      HELPDESK_WEBFORM__CHALLENGE_KEY_FILE: /run/secrets/helpdesk_webform_key
+      HELPDESK_WEBFORM__ALLOWED_ORIGINS: ${HELPDESK_WEBFORM_ALLOWED_ORIGINS:-}
+      HELPDESK_WEBFORM__CHALLENGE_MAX_NUMBER: ${HELPDESK_WEBFORM_CHALLENGE_MAX_NUMBER:-}
+      HELPDESK_WEBFORM__CHALLENGE_TTL: ${HELPDESK_WEBFORM_CHALLENGE_TTL:-}
+      HELPDESK_WEBFORM__CHALLENGE_IP_LIMIT_PER_MINUTE: ${HELPDESK_WEBFORM_CHALLENGE_IP_LIMIT_PER_MINUTE:-}
+      HELPDESK_WEBFORM__SUBMIT_IP_LIMIT_PER_HOUR: ${HELPDESK_WEBFORM_SUBMIT_IP_LIMIT_PER_HOUR:-}
+      HELPDESK_WEBFORM__MAX_NEW_TICKETS_PER_SENDER_PER_HOUR: ${HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR:-}
+      HELPDESK_WEBFORM__MAX_NEW_TICKETS_PER_HOUR: ${HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_HOUR:-}
+    secrets:
+      - helpdesk_webform_key
+
+secrets:
+  helpdesk_webform_key:
+    file: ${HELPDESK_WEBFORM_KEY_FILE:?Set HELPDESK_WEBFORM_KEY_FILE in the env file}
