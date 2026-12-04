@@ -1184,16 +1184,17 @@ Identity `0.9.0` limits the denied token entries. See "Audit stream retention" a
 
 ## Upgrade from v0.20.x to v0.20.1
 
-The release `v0.20.1` changes the helpdesk image from `0.12.0` to `0.14.0`. The new image has the same API, the same database, and the same settings. Only the web UI changes. The UI uses `constellation-ui-kit` `v0.4.1`. It shows the actions of the scopes of the user only, and it has a search with `Ctrl K`. The UI asks for the same 6 scopes, so the roles do not change. Do these steps in this order:
+The release `v0.20.1` changes the helpdesk image from `0.12.0` to `0.14.0`. The new image has the same API, the same database, and the same settings. Only the web UI changes. The UI uses `constellation-ui-kit` `v0.4.1`. It shows the actions of the scopes of the user only, and it has a search with `Ctrl K` (`Cmd K` on macOS). The UI asks for the same 6 scopes, so the roles do not change. Do these steps in this order:
 
 1. Get the files of the release `v0.20.1`.
 2. Run `docker compose pull` and `docker compose up -d`. If you use the web form, use the same two `-f` options as before (see "Web form in the helpdesk").
 3. Open `<HELPDESK_PUBLIC_BASE_URL>/` in a browser. Reload the page so that the browser gets the new UI files.
 
-### Roll back to v0.20.x
+### Roll back to v0.20.0
 
-1. Get the files of the release `v0.20.x`. Run `docker compose up -d`. The files set the helpdesk image `0.12.0`.
-2. The database does not change, so no other step is necessary.
+1. Get the files of the release `v0.20.0`. Run `docker compose up -d`. The files set the helpdesk image `0.12.0`.
+2. Open `<HELPDESK_PUBLIC_BASE_URL>/` in a browser. Reload the page so that the browser gets the old UI files.
+3. The database does not change, so no other step is necessary.
 
 ## Upgrade from v0.19.x to v0.20.0
 
