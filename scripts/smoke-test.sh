@@ -251,8 +251,10 @@ http_ready() {
 # The script does not use "up --wait". Compose 5 stops "up --wait" with an error when a
 # one-shot service exits, also with exit code 0, if no other service depends on it.
 # A service of a later idea depends on both provisioning services, and then "--wait" works.
+# The limit is 15 minutes. On a host with the Docker disk on a hard disk drive, the first start
+# of Grafana runs about 800 database migrations and can take more than 5 minutes.
 test_up() {
-  local end=$((SECONDS + 300))
+  local end=$((SECONDS + 900))
   local up_output
   if ! up_output="$(dc up -d 2>&1)"; then
     # Show the end of the output, the states, and the logs of the one-shot and pager containers.
