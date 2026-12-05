@@ -57,6 +57,19 @@ services:
       - noeviction
       - --aclfile
       - /data/acl/users.acl
+      # AOF is the only persistence method. The RDB save points add a second
+      # writer on the same disk. The AOF does not call fsync during a rewrite.
+      # A busy disk can stall the main thread of Valkey for more than 2 seconds,
+      # and identity then gives 503. The latency monitor records each stall of
+      # 100 ms or more. Read it with LATENCY LATEST.
+      - --save
+      - ""
+      - --appendfsync
+      - everysec
+      - --no-appendfsync-on-rewrite
+      - "yes"
+      - --latency-monitor-threshold
+      - "100"
     # The image entrypoint changes the owner of /data and starts valkey-server
     # as the valkey user.
     cap_add:
