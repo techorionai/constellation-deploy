@@ -364,7 +364,7 @@ The service `audit` is the audit service of the platform. It uses the image `ghc
 
 ## Helpdesk service
 
-The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/techorionai/constellation-helpdesk:0.14.0`, the database `helpdesk`, and the Valkey user `helpdesk`. It publishes its API port `8080` as `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}`. The admin port `9090` is not published.
+The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/techorionai/constellation-helpdesk:0.14.1`, the database `helpdesk`, and the Valkey user `helpdesk`. It publishes its API port `8080` as `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}`. The admin port `9090` is not published.
 
 - The helpdesk is a service client, as the events service is (see "Service clients"). Make its key with `bash scripts/new-service-client.sh helpdesk events:producer email:sender email:inbound_reader`. The role `events:producer` lets the helpdesk register its event types. The role `email:sender` lets it send replies. The role `email:inbound_reader` lets it read inbound mail. The role `email:inbound_reader` reads all inbound mail of the install, so give it to the helpdesk client only. The helpdesk reads the private key as the Compose secret `helpdesk_client_key` from the file `HELPDESK_CLIENT_KEY_FILE`.
 - It starts after identity and events are healthy. It is ready only after it publishes its event types and its manifest to the events service. If `readyz` does not give 200, examine `HELPDESK_CLIENT_KEY_ID` and the clients file first.
@@ -1181,6 +1181,20 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.20.x to v0.20.2
+
+The release `v0.20.2` changes the helpdesk image from `0.14.0` to `0.14.1`. The new image has the same API, the same database, and the same settings. Only the web UI changes. The UI uses `constellation-ui-kit` `v0.4.2`. The accessible name of the user menu button starts with the visible initials of the user, for example "TU User menu". The UI asks for the same 6 scopes, so the roles do not change. Do these steps in this order:
+
+1. Get the files of the release `v0.20.2`.
+2. Run `docker compose pull` and `docker compose up -d`. If you use the web form, use the same two `-f` options as before (see "Web form in the helpdesk").
+3. Open `<HELPDESK_PUBLIC_BASE_URL>/` in a browser. Reload the page so that the browser gets the new UI files.
+
+### Roll back to v0.20.1
+
+1. Get the files of the release `v0.20.1`. Run `docker compose up -d`. The files set the helpdesk image `0.14.0`.
+2. Open `<HELPDESK_PUBLIC_BASE_URL>/` in a browser. Reload the page so that the browser gets the old UI files.
+3. The database does not change, so no other step is necessary.
 
 ## Upgrade from v0.20.x to v0.20.1
 
