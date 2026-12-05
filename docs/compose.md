@@ -1184,7 +1184,7 @@ Identity `0.9.0` limits the denied token entries. See "Audit stream retention" a
 
 ## Upgrade from v0.20.x to v0.20.2
 
-The release `v0.20.2` changes the helpdesk image from `0.14.0` to `0.14.1`. The new image has the same API, the same database, and the same settings. Only the web UI changes. The UI uses `constellation-ui-kit` `v0.4.2`. The accessible name of the user menu button starts with the visible initials of the user, for example "TU User menu". The UI asks for the same 6 scopes, so the roles do not change. Do these steps in this order:
+The release `v0.20.2` changes the helpdesk image from `0.14.0` to `0.14.1`. The new image has the same API, the same database, and the same settings. Only the web UI changes. The UI uses `constellation-ui-kit` `v0.4.2`. The accessible name of the user menu button starts with the visible initials of the user, for example "TU User menu". The UI asks for the same 6 scopes, so the roles do not change. From `v0.20.0`, the helpdesk image changes from `0.12.0` to `0.14.1`. Read also "Upgrade from v0.20.x to v0.20.1" for the UI changes of `0.14.0`. The steps are the same. Do these steps in this order:
 
 1. Get the files of the release `v0.20.2`.
 2. Run `docker compose pull` and `docker compose up -d`. If you use the web form, use the same two `-f` options as before (see "Web form in the helpdesk").
