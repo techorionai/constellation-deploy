@@ -779,6 +779,8 @@ http_code() {
 # 2000 ms or more. LATENCY LATEST has 4 lines for each event: name, time, latest, maximum.
 test_valkey_latency() {
   local i out code latest
+  # Clear the events of the provisioning and of the restarts of earlier checks.
+  vk_admin LATENCY RESET >/dev/null 2>&1 || true
   for i in $(seq 1 30); do
     out="$(identity_raw_get /oauth/authorize)"
     code="$(http_code "$out")"
@@ -789,6 +791,7 @@ test_valkey_latency() {
     fi
   done
   latest="$(vk_admin LATENCY LATEST 2>&1 | tr -d '\r')"
+  # Column 4 of the output is the maximum latency of the event in ms.
   if printf '%s\n' "$latest" | awk 'NR % 4 == 0 && $1 + 0 >= 2000 { found = 1 } END { exit !found }'; then
     echo "Valkey recorded an event of 2000 ms or more:"
     echo "$latest"

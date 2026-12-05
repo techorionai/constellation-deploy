@@ -977,7 +977,7 @@ Persistence settings of Valkey:
 | `no-appendfsync-on-rewrite` | `yes` | Valkey does not call fsync while an AOF rewrite runs. This keeps the main thread free when the disk is busy. |
 | `latency-monitor-threshold` | `100` | Valkey records each event of 100 ms or more. Read the events with `LATENCY LATEST` and `LATENCY DOCTOR`. |
 
-A container restart loses no data, because the data is in the page cache of the host. A crash of the host during an AOF rewrite can lose up to approximately 30 seconds of Valkey writes. Valkey data is not durable business data. All durable data is in PostgreSQL, and the outbox in PostgreSQL keeps the events that are not published.
+A container restart loses no data, because the data is in the page cache of the host. A crash of the host during an AOF rewrite loses the Valkey writes of the time that the rewrite runs. For a large dataset this time can be longer than 30 seconds. Valkey data is not durable business data. All durable data is in PostgreSQL, and the outbox in PostgreSQL keeps the events that are not published.
 
 ### Troubleshooting: identity gives 503 with `identity.rate_limit.unavailable`
 

@@ -636,13 +636,14 @@ if [ -f "$compose_file" ] && [ -f "$example_file" ] && grep -qE '^  valkey:' "$c
   ')
   valkey_has_pair() {
     # $1 = argument name. $2 = expected value.
-    local i
+    # Valkey uses the last value of a repeated argument, so the check uses the last occurrence.
+    local i last=""
     for ((i = 0; i + 1 < ${#valkey_args[@]}; i++)); do
-      if [ "${valkey_args[i]}" = "[$1]" ] && [ "${valkey_args[i + 1]}" = "[$2]" ]; then
-        return 0
+      if [ "${valkey_args[i]}" = "[$1]" ]; then
+        last="${valkey_args[i + 1]}"
       fi
     done
-    return 1
+    [ "$last" = "[$2]" ]
   }
   valkey_has_pair --save "" || fail valkey-persistence '--save "" (AOF must be the only persistence method)'
   valkey_has_pair --appendfsync everysec || fail valkey-persistence '--appendfsync everysec'
