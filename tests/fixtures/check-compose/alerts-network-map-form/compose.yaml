@@ -13,6 +13,17 @@ services:
       - alerts
   valkey:
     image: valkey/valkey:8.1.4
+    command:
+      - --appendonly
+      - "yes"
+      - --save
+      - ""
+      - --appendfsync
+      - everysec
+      - --no-appendfsync-on-rewrite
+      - "yes"
+      - --latency-monitor-threshold
+      - "100"
     networks:
       services:
       alerts:

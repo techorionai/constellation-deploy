@@ -20,6 +20,8 @@
 # counts as not set. HELPDESK_WEBFORM_KEY_FILE is a path and is not tested.
 # Check 18: compose.yaml does not set HELPDESK_WEBFORM__ENABLED. compose.webform.yaml sets the challenge key only as a file.
 # HELPDESK_DATABASE__MAX_CONNS in compose.yaml is 13 or more. docker compose config works with compose.webform.yaml.
+# Check 19: if compose.yaml has a service valkey, its command has --save "", --appendfsync everysec,
+# --no-appendfsync-on-rewrite yes, and --latency-monitor-threshold 100.
 # Each failed check prints "ERROR: <check>: <file or value>". The exit code is 1.
 set -u
 
@@ -613,6 +615,40 @@ if [ -f "$webform_file" ]; then
   if ! grep -qE '^[[:space:]]+HELPDESK_WEBFORM__CHALLENGE_KEY_FILE: /run/secrets/' "$webform_file"; then
     fail helpdesk-webform "compose.webform.yaml does not set HELPDESK_WEBFORM__CHALLENGE_KEY_FILE to a secret file"
   fi
+fi
+
+# 19. Valkey persistence settings (plan 030). AOF is the only persistence method, the AOF does not call fsync during
+# a rewrite, and the latency monitor is on. The check reads the normalized output of "docker compose config". It
+# applies only if compose.yaml has a service valkey and .env.example exists (check 1 reports a missing file).
+if [ -f "$compose_file" ] && [ -f "$example_file" ] && grep -qE '^  valkey:' "$compose_file"; then
+  valkey_args=()
+  while IFS= read -r valkey_arg; do
+    valkey_args+=("$valkey_arg")
+  done < <(cd "$folder" && CONSTELLATION_ENV_FILE=.env.example \
+    docker compose --env-file .env.example config 2>/dev/null | tr -d '\r' | awk '
+    /^[a-z]/ { top = $0; sub(/:.*/, "", top); next }
+    top != "services" { next }
+    /^  [a-z][a-z0-9_-]*:/ { svc = $0; sub(/^  /, "", svc); sub(/:.*/, "", svc); incmd = 0; next }
+    svc != "valkey" { next }
+    /^    command:/ { incmd = 1; next }
+    incmd && /^      - / { v = $0; sub(/^      - /, "", v); gsub(/["\047]/, "", v); print "[" v "]"; next }
+    { incmd = 0 }
+  ')
+  valkey_has_pair() {
+    # $1 = argument name. $2 = expected value.
+    # Valkey uses the last value of a repeated argument, so the check uses the last occurrence.
+    local i last=""
+    for ((i = 0; i + 1 < ${#valkey_args[@]}; i++)); do
+      if [ "${valkey_args[i]}" = "[$1]" ]; then
+        last="${valkey_args[i + 1]}"
+      fi
+    done
+    [ "$last" = "[$2]" ]
+  }
+  valkey_has_pair --save "" || fail valkey-persistence '--save "" (AOF must be the only persistence method)'
+  valkey_has_pair --appendfsync everysec || fail valkey-persistence '--appendfsync everysec'
+  valkey_has_pair --no-appendfsync-on-rewrite yes || fail valkey-persistence '--no-appendfsync-on-rewrite yes'
+  valkey_has_pair --latency-monitor-threshold 100 || fail valkey-persistence '--latency-monitor-threshold 100'
 fi
 
 if [ "$failed" -ne 0 ]; then
