@@ -1,0 +1,14 @@
+services:
+  valkey:
+    image: valkey/valkey:9.0.7-alpine
+    command:
+      - --appendonly
+      - "yes"
+      - --save
+      - ""
+      - --appendfsync
+      - always
+      - --no-appendfsync-on-rewrite
+      - "yes"
+      - --latency-monitor-threshold
+      - "100"
