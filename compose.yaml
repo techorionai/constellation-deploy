@@ -406,7 +406,7 @@ services:
 
   helpdesk:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-helpdesk:0.14.0
+    image: ghcr.io/techorionai/constellation-helpdesk:0.14.1
     restart: unless-stopped
     read_only: true
     depends_on:
