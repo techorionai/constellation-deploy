@@ -1,0 +1,1 @@
+ERROR: valkey-persistence: --no-appendfsync-on-rewrite yes

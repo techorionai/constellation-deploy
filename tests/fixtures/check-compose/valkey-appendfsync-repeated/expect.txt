@@ -1,0 +1,1 @@
+ERROR: valkey-persistence: --appendfsync everysec

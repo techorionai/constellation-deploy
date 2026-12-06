@@ -318,7 +318,16 @@ test_ready_endpoints() {
 # I8: the Valkey settings.
 test_valkey_settings() {
   expect_output yes vk_admin CONFIG GET appendonly || return 1
-  expect_output noeviction vk_admin CONFIG GET maxmemory-policy
+  expect_output noeviction vk_admin CONFIG GET maxmemory-policy || return 1
+  # Plan 030 I1. The output of CONFIG GET is the name and the value on two lines. The value of save is empty,
+  # so the whole output is only "save". expect_exact is necessary, because expect_output matches an empty text.
+  expect_exact "save" vk_admin CONFIG GET save || return 1
+  expect_exact "appendfsync
+everysec" vk_admin CONFIG GET appendfsync || return 1
+  expect_exact "no-appendfsync-on-rewrite
+yes" vk_admin CONFIG GET no-appendfsync-on-rewrite || return 1
+  expect_exact "latency-monitor-threshold
+100" vk_admin CONFIG GET latency-monitor-threshold
 }
 
 # I20: commands that Valkey does not filter by key pattern are refused.
@@ -341,9 +350,20 @@ test_reprovision() {
 
 # I10: restart Valkey. The ACL users stay.
 test_valkey_restart() {
+  # Plan 030 I3 (D11). A known entry must stay after the restart, because the AOF is the only persistence method.
+  local entry_id length_before
+  entry_id="$(vk_admin XADD smoke:aof-restart '*' check i10 | tr -d '\r')"
+  if [ -z "$entry_id" ]; then
+    echo "XADD to smoke:aof-restart gave no entry ID"
+    return 1
+  fi
+  length_before="$(vk_admin XLEN smoke:aof-restart | tr -d '\r')"
   dc restart valkey || return 1
   dc up -d --wait valkey || return 1
-  test_valkey_own smoke_a "$(envval SMOKE_A_VALKEY_PASSWORD)"
+  test_valkey_own smoke_a "$(envval SMOKE_A_VALKEY_PASSWORD)" || return 1
+  expect_exact "$length_before" vk_admin XLEN smoke:aof-restart || return 1
+  expect_output "$entry_id" vk_admin XRANGE smoke:aof-restart "$entry_id" "$entry_id" || return 1
+  vk_admin DEL smoke:aof-restart >/dev/null
 }
 
 # I19: valkey-server does not run as root.
@@ -752,6 +772,31 @@ identity_raw_get() {
 # The HTTP status code of a response of identity_raw_get.
 http_code() {
   printf '%s\n' "$1" | sed -n 's/^ *HTTP\/[0-9.]* \([0-9]*\).*/\1/p' | head -n 1
+}
+
+# Plan 030 I2 (D10). 30 requests to /oauth/authorize with no query give 400 each. A Valkey stall of more
+# than 2 seconds gives 503, and the bucket limit gives 429. Then the Valkey latency monitor has no event of
+# 2000 ms or more. LATENCY LATEST has 4 lines for each event: name, time, latest, maximum.
+test_valkey_latency() {
+  local i out code latest
+  # Clear the events of the provisioning and of the restarts of earlier checks.
+  vk_admin LATENCY RESET >/dev/null 2>&1 || true
+  for i in $(seq 1 30); do
+    out="$(identity_raw_get /oauth/authorize)"
+    code="$(http_code "$out")"
+    if [ "$code" != "400" ]; then
+      echo "request $i to /oauth/authorize gave status '${code}'. Expected 400"
+      echo "$out" | head -n 5
+      return 1
+    fi
+  done
+  latest="$(vk_admin LATENCY LATEST 2>&1 | tr -d '\r')"
+  # Column 4 of the output is the maximum latency of the event in ms.
+  if printf '%s\n' "$latest" | awk 'NR % 4 == 0 && $1 + 0 >= 2000 { found = 1 } END { exit !found }'; then
+    echo "Valkey recorded an event of 2000 ms or more:"
+    echo "$latest"
+    return 1
+  fi
 }
 
 # I32: the login page gives 200 and has no link to an upstream login (no provider is set).
@@ -3697,6 +3742,7 @@ run_check "I18: password with a single quote" \
 run_check "I9: provisioning again" test_reprovision
 run_check "I10: Valkey restart" test_valkey_restart
 run_check "I19: valkey-server is not root" test_valkey_not_root
+run_check "I62: rate limit store latency" test_valkey_latency
 run_check "I11: new service" test_new_service
 run_check "I22: network isolation of the stores" test_network_isolation
 run_check "I23: weak passwords are refused" test_weak_passwords

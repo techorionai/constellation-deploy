@@ -967,6 +967,36 @@ The internal network has no TLS. With `sslmode=disable`, `constellation-platform
 
 Valkey runs with AOF (`appendonly yes`) and `maxmemory-policy noeviction`. Streams must not lose events. When the memory is full, write commands return an error and Valkey does not remove keys. Set `VALKEY_MAXMEMORY` to a value that fits your data.
 
+Persistence settings of Valkey:
+
+| Setting | Value | Reason |
+| ------- | ----- | ------ |
+| `appendonly` | `yes` | The AOF is the only persistence method. The event streams, the audit streams, and the email queue stay after a restart. |
+| `save` | `""` | No RDB save points. A snapshot adds a fork and a second large write on the same disk. The AOF uses the RDB preamble, so a restart stays fast. |
+| `appendfsync` | `everysec` | Valkey calls fsync one time each second. |
+| `no-appendfsync-on-rewrite` | `yes` | Valkey does not call fsync while an AOF rewrite runs. This keeps the main thread free when the disk is busy. |
+| `latency-monitor-threshold` | `100` | Valkey records each event of 100 ms or more. Read the events with `LATENCY LATEST` and `LATENCY DOCTOR`. |
+
+A container restart loses no data, because the data is in the page cache of the host. A crash of the host during an AOF rewrite loses the Valkey writes of the time that the rewrite runs. For a large dataset this time can be longer than 30 seconds. Valkey data is not durable business data. All durable data is in PostgreSQL, and the outbox in PostgreSQL keeps the events that are not published.
+
+### Troubleshooting: identity gives 503 with `identity.rate_limit.unavailable`
+
+Identity gives each Valkey call a limit of 2 seconds. The bucket `oauth_public` fails closed. If the main thread of Valkey stops for more than 2 seconds, `GET /oauth/authorize` gives 503 "Service not available". The identity log has `identity.rate_limit.unavailable` and `count request: context deadline exceeded`. The usual cause is a busy disk. The AOF `write()` blocks the main thread of Valkey. Do these steps:
+
+1. Read the latency events. Use the admin password:
+
+   ```sh
+   docker compose exec -e REDISCLI_AUTH="$VALKEY_ADMIN_PASSWORD" valkey valkey-cli LATENCY LATEST
+   docker compose exec -e REDISCLI_AUTH="$VALKEY_ADMIN_PASSWORD" valkey valkey-cli LATENCY DOCTOR
+   ```
+
+   An event `aof-write` or `aof-fsync-always` of 2000 ms or more is the cause.
+2. Look for the text "Asynchronous AOF fsync is taking too long" in `docker compose logs valkey`. The text shows that the disk is busy.
+3. If the disk is slow or busy, move the Docker data directory to a faster disk. Do not run other jobs with heavy disk writes on the same disk.
+4. Do not increase the limit of identity at this time. A longer limit hides the stall and keeps the page waiting.
+
+Known limit on a slow or busy disk: the Valkey settings of this repository reduce the stalls, but they do not stop all of them. On a slow or busy disk, for example Docker Desktop on Windows, a Valkey write can stall for more than the identity Valkey call limit of 2000 ms. Then a rare 503 at `/oauth/authorize` is possible. On a Linux host with a normal disk, the 503 does not occur. Use a faster disk, or a separate disk, for the `valkey-data` volume. Roadmap item R44 is the follow-up. R44 makes the Valkey call limit of identity longer and configurable with an environment variable.
+
 Sizing rules for `VALKEY_MAXMEMORY`:
 
 - Valkey holds the event streams, the audit streams, the login counters, the authorization codes, and the rate limit keys. When the memory is full, all writes of all services fail.
@@ -1181,6 +1211,19 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.20.x to v0.20.3
+
+The release `v0.20.3` changes the persistence settings of Valkey. It removes the RDB save points, stops the fsync during an AOF rewrite, and turns on the latency monitor. See "Valkey" for the settings. The change stops the disk stalls of Valkey that can give 503 at `/oauth/authorize`. Do these steps in this order:
+
+1. Get the files of the release `v0.20.3`.
+2. Run `docker compose up -d`. Compose makes the `valkey` container again with the new arguments. The data in the volume `valkey-data` stays.
+3. The old file `dump.rdb` in the volume `valkey-data` is not used, because Valkey loads the AOF. The file can stay.
+
+### Roll back to v0.20.2
+
+1. Get the files of the release `v0.20.2`. Run `docker compose up -d`. Compose makes the `valkey` container again with the old arguments.
+2. The data in the volume `valkey-data` does not change, so no other step is necessary.
 
 ## Upgrade from v0.20.x to v0.20.2
 
