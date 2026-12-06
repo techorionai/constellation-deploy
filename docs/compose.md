@@ -52,7 +52,7 @@
    Also set `EMAIL_SMTP_HOST` in `.env` to the host of your SMTP server, or select the SES provider (see "Select the email provider"). The value `change-me` makes each send fail (see "Email service"). For a local test, use Mailpit (see "Mailpit").
 
 6. Start the base: `docker compose up -d`.
-7. Examine the states: `docker compose ps`. The services `postgres`, `valkey`, `prometheus`, `grafana`, `identity`, `events`, `audit`, `helpdesk`, `email`, `pager`, and `backup` show `healthy`. With the profile `mailpit`, the service `mailpit` also shows `healthy`. The collector, Loki, and Tempo show `running`, because their images have no shell for a health check. The services `provision-postgres`, `provision-valkey`, and `pager-import-grafana-source` show `exited (0)`.
+7. Examine the states: `docker compose ps`. At the first start, Grafana can need up to 15 minutes to be `healthy`. The services `postgres`, `valkey`, `prometheus`, `grafana`, `identity`, `events`, `audit`, `helpdesk`, `email`, `pager`, and `backup` show `healthy`. With the profile `mailpit`, the service `mailpit` also shows `healthy`. The collector, Loki, and Tempo show `running`, because their images have no shell for a health check. The services `provision-postgres`, `provision-valkey`, and `pager-import-grafana-source` show `exited (0)`.
 8. Open Grafana at `http://127.0.0.1:3000`. Log in with `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD`.
 
 Use `docker compose up -d` and not `docker compose up -d --wait` for the base. Compose 5 returns an error for `--wait` when a one-shot service exits and no other service depends on it. A service block that depends on both provisioning services (see "Add a service") works with `--wait`.
@@ -1166,6 +1166,19 @@ Valkey is not in the backup. All durable business data is in PostgreSQL.
 
 Keep `BACKUP_CRON` out of the upgrade times. A backup during an upgrade waits on migration locks. The config file has the cron value in quotes. A value that starts with `*`, for example `*/15 * * * *`, is valid.
 
+### Troubleshooting: `provision-postgres` gives `password authentication failed`
+
+An old volume `postgres-data` of the same Compose project name keeps the old password of the PostgreSQL admin role. PostgreSQL reads the password from `.env` only when it makes a new data folder. If you made a new `.env` with new passwords and the old volume stays, `provision-postgres` stops with `password authentication failed`. Do one of these actions:
+
+1. For a test install with no data to keep, remove the project and its volumes. This command deletes all data of the project, and you cannot undo it:
+
+   ```sh
+   docker compose -f compose.yaml -f compose.webform.yaml down -v
+   ```
+
+   Then start the stack again.
+2. To keep the old data, set a new `COMPOSE_PROJECT_NAME` in `.env`. Compose then makes new volumes. The old volumes stay and keep the old data.
+
 ### Make the key pair
 
 The backups have password hashes and wrapped secrets. They are encrypted with `age`. The host keeps only the public key (the recipient). A thief of the host cannot read a backup that he copies to another place.
@@ -1175,6 +1188,14 @@ The backups have password hashes and wrapped secrets. They are encrypted with `a
    ```sh
    install -d -m 0700 backup-keys
    docker run --rm --user "$(id -u)" -v "$PWD/backup-keys:/out" \
+     ghcr.io/techorionai/constellation-backup:0.2.0 keygen --out /out/backup.agekey
+   ```
+
+   Git Bash on Windows. Git Bash changes the path `/out`, so use this form:
+
+   ```sh
+   install -d -m 0700 backup-keys
+   MSYS_NO_PATHCONV=1 docker run --rm --user "$(id -u)" -v "$(cygpath -m "$PWD")/backup-keys:/out" \
      ghcr.io/techorionai/constellation-backup:0.2.0 keygen --out /out/backup.agekey
    ```
 
@@ -1264,7 +1285,7 @@ bash scripts/check-compose.sh        # Static checks. No container runs.
 bash tests/check-compose-cases.sh    # Negative cases of the static checks.
 bash tests/new-service-client-cases.sh  # Tests of scripts/new-service-client.sh. Needs openssl, no Docker.
 bash tests/new-public-client-cases.sh   # Tests of scripts/new-public-client.sh. No Docker.
-bash scripts/smoke-test.sh           # Live containers. Takes some minutes.
+bash scripts/smoke-test.sh           # Live containers. Up to about 30 minutes on a slow host.
 ```
 
 Check 16 examines the helpdesk inbound variables of `.env.example`. Check 17 examines the web form variables and the 2 SLA variables of `.env.example`: an integer must be empty or in its range, and `HELPDESK_WEBFORM_CHALLENGE_TTL` and `HELPDESK_SLA_POLL_INTERVAL` must be empty or a duration such as `30s`, `10m`, or `1h`. Check 18 fails if `compose.yaml` sets `HELPDESK_WEBFORM__ENABLED`, if `compose.webform.yaml` sets the challenge key as a value, or if `HELPDESK_DATABASE__MAX_CONNS` is less than 13. Check 1 also runs `docker compose config` with `compose.webform.yaml`. Check 3 reads the published ports of `compose.yaml` alone and of `compose.yaml` with `compose.ses.yaml`. Check 10 stops an AWS credential variable in each `compose*.yaml` file, in `.env.example`, and in `config/backup-s3.yaml`. Check 11 runs `docker compose config` for the provider `smtp` with no SES variable, and for the provider `ses` with no SMTP variable. Check 12 makes sure that the network `alerts` has `grafana` and `pager` only, and that Grafana is not on the network `services`. Check 13 makes sure that the network `pager-webhooks` is `internal: true` and has `pager` and `webhook-receiver` only.
@@ -1277,17 +1298,18 @@ The smoke test also checks the revocation of a personal API token. It makes a us
 
 The smoke test starts the profile `webhook-receiver`. The receiver is the image `mendhak/http-https-echo`, pinned with a digest, on the internal network `webhooks`. `tests/smoke.env` allows private targets and HTTP for the smoke install only, so the events service can send to the receiver. The test sends a real webhook, checks its signature, the audit entry, a permission failure, and the refusal of a metadata address.
 
-Run `scripts/smoke-test.sh` directly on the host, not under `act`. A relative bind mount does not work under `act` with a Docker Desktop host. The script uses the project name `constellation-smoke` and the values of `tests/smoke.env`. The values in this file are for tests only. The script removes its containers and volumes at the end.
+Run `scripts/smoke-test.sh` directly on the host, not under `act`. A relative bind mount does not work under `act` with a Docker Desktop host. The script uses the project name `constellation-smoke` and the values of `tests/smoke.env`. The values in this file are for tests only. The script removes its containers and volumes at the end. The limit of the check I1 is 1800 seconds (30 minutes). The variable `SMOKE_UP_TIMEOUT` changes it. The value must be a positive integer with no leading zero. Grafana can need about 8 minutes at the first start on a slow host.
 
 ### Test U11: clone on Windows with `autocrlf`
 
-This test shows that `.gitattributes` keeps LF line endings in the shell files when Git converts line endings. Do it on Windows, or on any host with this setting.
+This test shows that `.gitattributes` keeps LF line endings in the shell files, in `.env.example`, and in `tests/smoke.env` when Git converts line endings. Do it on Windows, or on any host with this setting.
 
 1. Clone the repository into a new folder with the setting: `git clone -c core.autocrlf=true <repository URL> <new folder>`.
 2. Go to the new folder and select the branch to test: `git switch <branch>`.
 3. Run `bash scripts/check-compose.sh`. Expected result: `check-compose: all checks passed`. Check 7 fails if a `*.sh` file has a CR character.
 4. Run `bash tests/check-compose-cases.sh`. Expected result: `check-compose-cases: all cases passed`.
-5. Remove the new folder.
+5. Run `git ls-files --eol -- .env.example tests/smoke.env`. Expected result: `w/lf` for the 2 files.
+6. Remove the new folder.
 
 ## Upgrade
 

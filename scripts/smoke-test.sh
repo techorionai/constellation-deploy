@@ -17,6 +17,13 @@ export MSYS2_ARG_CONV_EXCL='*'
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
+# Check the limit of I1 before the cleanup trap and before any docker command.
+# Only a positive integer with no leading zero is valid. Bash reads 08 as an octal number.
+if [ -n "${SMOKE_UP_TIMEOUT+x}" ] && ! [[ "$SMOKE_UP_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+  echo "ERROR: SMOKE_UP_TIMEOUT must be a positive integer with no leading zero (seconds), got: '$SMOKE_UP_TIMEOUT'" >&2
+  exit 2
+fi
+
 project=constellation-smoke
 env_file=tests/smoke.env
 extra_env_file=tests/.smoke-extra.env
@@ -251,10 +258,11 @@ http_ready() {
 # The script does not use "up --wait". Compose 5 stops "up --wait" with an error when a
 # one-shot service exits, also with exit code 0, if no other service depends on it.
 # A service of a later idea depends on both provisioning services, and then "--wait" works.
-# The limit is 15 minutes. On a host with the Docker disk on a hard disk drive, the first start
-# of Grafana runs about 800 database migrations and can take more than 5 minutes.
+# The limit is SMOKE_UP_TIMEOUT seconds. The default is 1800 (30 minutes). The first start of
+# Grafana runs about 800 database migrations. On Docker Desktop or a hard disk drive it can take
+# about 8 minutes, and the Grafana start period is 15 minutes. The limit must be longer than that.
 test_up() {
-  local end=$((SECONDS + 900))
+  local end=$((SECONDS + ${SMOKE_UP_TIMEOUT:-1800}))
   local up_output
   if ! up_output="$(dc up -d 2>&1)"; then
     # Show the end of the output, the states, and the logs of the one-shot and pager containers.
@@ -3899,6 +3907,15 @@ test_backup_grace_period() {
     | grep -Eq '^31m(0s)?$' || { echo "stop_grace_period of backup is not 31m"; return 1; }
 }
 
+# 035-I2: the Grafana healthcheck has a start period of 15 minutes (900000000000 ns).
+test_grafana_start_period() {
+  local id value
+  id="$(dc ps -q grafana | head -n 1 | tr -d "[:cntrl:]")"
+  [ -n "$id" ] || { echo "no grafana container"; return 1; }
+  value="$(docker inspect --format "{{json .Config.Healthcheck.StartPeriod}}" "$id" | tr -d "[:cntrl:]")"
+  [ "$value" = "900000000000" ] || { echo "StartPeriod is $value, expected 900000000000"; return 1; }
+}
+
 make_keys || { echo "FAIL: the keys of identity, events, audit, helpdesk, email, and pager"; exit 1; }
 
 # Remove a project of an earlier run.
@@ -3910,6 +3927,7 @@ if [ "${#failures[@]}" -ne 0 ]; then
   exit 1
 fi
 
+run_check "035-I2: Grafana healthcheck start period" test_grafana_start_period
 run_check "I17: ready endpoints of the collector, Loki, and Tempo" test_ready_endpoints
 run_check "I2: own database, table, and advisory locks" \
   test_postgres_own smoke_a "$(envval SMOKE_A_DB_PASSWORD)"

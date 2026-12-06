@@ -36,12 +36,30 @@ These steps run the whole platform on one computer with Docker. They are for a t
    bash scripts/new-public-client.sh helpdesk-ui helpdesk "$(sed -n 's/^HELPDESK_PUBLIC_BASE_URL=//p' .env | tr -d "\"'\r")"
    printf 'pgi_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\r\n')" > secrets/pager-grafana-token
    openssl rand -base64 48 > secrets/helpdesk-webform-key
+   ```
+
+   Make the backup key pair:
+
+   ```sh
    install -d -m 0700 backup-keys
    docker run --rm --user "$(id -u)" -v "$PWD/backup-keys:/out" \
      ghcr.io/techorionai/constellation-backup:0.2.0 keygen --out /out/backup.agekey
    ```
 
-   Copy the recipient (`age1...`) that the last command prints to `BACKUP_AGE_RECIPIENT` in `.env`. The service `backup` does not start with the value `change-me`. On Git Bash, put `MSYS_NO_PATHCONV=1` before the `docker run` command and use `$(cygpath -m "$PWD")` in place of `$PWD`. Keep the file `backup-keys/backup.agekey` out of the repository.
+   Git Bash on Windows. This block replaces the key pair block above:
+
+   ```sh
+   install -d -m 0700 backup-keys
+   MSYS_NO_PATHCONV=1 docker run --rm --user "$(id -u)" -v "$(cygpath -m "$PWD")/backup-keys:/out" \
+     ghcr.io/techorionai/constellation-backup:0.2.0 keygen --out /out/backup.agekey
+   ```
+
+   Copy the recipient (`age1...`) that the last command prints to `BACKUP_AGE_RECIPIENT` in `.env`. The service `backup` does not start with the value `change-me`. Keep the file `backup-keys/backup.agekey` out of the repository.
+
+   Notes for step 4:
+
+   - In Git Bash, the command `install -d -m 0700` can print "Permission denied". It still makes the folder. Continue.
+   - The client scripts print "Next steps" lines with `sudo chown` and "Restart identity". These lines apply to a stack that runs. For a new install, identity does not run yet. Ignore these lines and continue with step 5.
 
 5. File modes. On Linux, run these commands. The commands cover all key files, including `helpdesk-webform-key` and the master keys:
 
@@ -60,16 +78,35 @@ These steps run the whole platform on one computer with Docker. They are for a t
    docker compose ps
    ```
 
+   Notes for step 6:
+
+   - At the first start, Grafana can need up to 15 minutes to be `healthy`. It shows `health: starting` in this time. Wait. No other service waits for Grafana.
+   - The collector, Loki, and Tempo show `running` and not `healthy`, because their images have no shell for a health check. This is normal.
+   - Log lines such as "will retry" are normal during the start.
+   - If `provision-postgres` fails with `password authentication failed`, an old volume of the same project keeps an old password. See [Troubleshooting: `provision-postgres` gives `password authentication failed`](docs/compose.md#troubleshooting-provision-postgres-gives-password-authentication-failed).
+
 7. Make the first admin. Open the link that the command prints and make the admin:
 
    ```sh
    docker compose exec identity /identity setup-link
    ```
 
+   Git Bash on Windows:
+
+   ```sh
+   MSYS_NO_PATHCONV=1 docker compose exec identity /identity setup-link
+   ```
+
 8. Give the admin a helpdesk role. Run it after `helpdesk` is `healthy`, because the role must be in the published manifest:
 
    ```sh
    docker compose exec identity /identity assign-role <admin email> helpdesk:admin
+   ```
+
+   Git Bash on Windows:
+
+   ```sh
+   MSYS_NO_PATHCONV=1 docker compose exec identity /identity assign-role <admin email> helpdesk:admin
    ```
 
    The admin must log in again in the helpdesk UI after this step. A token that was issued before the change does not have the new scopes.
@@ -89,9 +126,15 @@ These steps run the whole platform on one computer with Docker. They are for a t
     docker compose exec identity /identity invite agent@example.com helpdesk:support_agent
     ```
 
+    Git Bash on Windows:
+
+    ```sh
+    MSYS_NO_PATHCONV=1 docker compose exec identity /identity invite agent@example.com helpdesk:support_agent
+    ```
+
     The roles, the agents, and the errors are in the section [Add users and agents](docs/compose.md#add-users-and-agents) of `docs/compose.md`.
 11. Open the URLs in the table below.
-12. Optional: run `bash scripts/smoke-test.sh`. It uses its own Compose project, so it does not change the local data. It needs `jq` and takes some minutes.
+12. Optional: run `bash scripts/smoke-test.sh`. It uses its own Compose project, so it does not change the local data. It needs `jq`. It can take up to about 30 minutes on a slow host. The variable `SMOKE_UP_TIMEOUT` (seconds, default 1800) changes the limit of the check I1.
 13. Stop the stack with `docker compose -f compose.yaml -f compose.webform.yaml down`. The command `down -v` also removes all data.
 
 | URL | What it shows |
@@ -105,7 +148,8 @@ These steps run the whole platform on one computer with Docker. They are for a t
 Windows notes:
 
 - Use `localhost`, not `127.0.0.1`, for identity and the helpdesk. The login redirect and passkeys need the same host as `IDENTITY_ISSUER` and `HELPDESK_PUBLIC_BASE_URL`.
-- Git Bash changes an argument that starts with `/`. Put `MSYS_NO_PATHCONV=1` before `docker compose exec identity /identity ...`.
+- Git Bash changes an argument that starts with `/`. The Git Bash blocks of the steps have `MSYS_NO_PATHCONV=1`. Put it also before other `docker compose exec identity /identity ...` commands, for example in `docs/compose.md`.
+- `.gitattributes` sets LF line endings for `.env.example` and `tests/smoke.env`. A clone that existed before this rule can have CRLF in these files, and the `sed` commands of step 3 then do not match. Get an LF copy of these 2 files: `rm .env.example tests/smoke.env && git checkout -- .env.example tests/smoke.env`. Do this only if you have no local changes in these files. Or run `sed -i 's/\r$//' .env.example` before step 3.
 - On NTFS, `chmod` does not protect the files. Keep the repository in a folder that only your user can read, or use WSL.
 - Repeat the 2 `-f` options in each `docker compose` command that changes the helpdesk. Without `compose.webform.yaml`, Compose starts the helpdesk again with the web form off. Do not use `COMPOSE_FILE` with `:` on Windows.
 
@@ -154,7 +198,7 @@ bash scripts/check-compose.sh      # Static checks
 bash tests/new-service-client-cases.sh  # Tests of the client key script
 bash tests/new-public-client-cases.sh   # Tests of the public client script
 bash tests/check-compose-cases.sh  # Negative cases of the static checks
-bash scripts/smoke-test.sh         # Live containers (needs Docker)
+bash scripts/smoke-test.sh         # Live containers (needs Docker). Up to about 30 minutes on a slow host. SMOKE_UP_TIMEOUT changes the limit of I1.
 ```
 
 Lint: `yamllint --strict .`, `shellcheck` on each `*.sh` file, and `actionlint`.

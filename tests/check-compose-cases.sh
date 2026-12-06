@@ -534,6 +534,100 @@ fi
 rm -rf "$tmp"
 tmp=""
 
+# Plan 035 U1 and U2: .env.example and tests/smoke.env have LF in the working tree and in the index.
+u035_ok=1
+case_env="$(cd "$repo_root" && git ls-files 'tests/fixtures/check-compose/*/.env.example' | head -n 1)"
+for file in .env.example tests/smoke.env ${case_env:+"$case_env"}; do
+  attr="$(cd "$repo_root" && git check-attr eol -- "$file")"
+  printf '%s\n' "$attr" | grep -q 'eol: lf' || { echo "FAIL: 035-U1: $file has no eol=lf attribute"; u035_ok=0; }
+done
+[ "$u035_ok" -eq 1 ] && echo "ok: 035-U1: .env.example and tests/smoke.env have eol=lf" || failed=1
+u035_ok=1
+for file in .env.example tests/smoke.env; do
+  eol="$(cd "$repo_root" && git ls-files --eol -- "$file" | tr -d '\r')"
+  case "$eol" in
+    i/lf*) ;;
+    *) echo "FAIL: 035-U2: the index has no LF for $file: $eol"; u035_ok=0 ;;
+  esac
+done
+[ "$u035_ok" -eq 1 ] && echo "ok: 035-U2: the index has LF for .env.example and tests/smoke.env" || failed=1
+
+# Plan 035 U3: the Grafana healthcheck has a start period of 15 minutes and no start_interval.
+tmp="$(mktemp -d)"
+grep -vE '^(EVENTS_WEBHOOKS_ALLOW_[A-Z_]*|COMPOSE_PROFILES)=' "$repo_root/tests/smoke.env" > "$tmp/env"
+u035_out="$(webhook_config "$tmp/env" | service_block grafana | tr -d '\r')"
+u035_ok=1
+printf '%s\n' "$u035_out" | grep -qE 'start_period: 15m(0s)?$' || { echo "FAIL: 035-U3: grafana has no start_period 15m"; u035_ok=0; }
+printf '%s\n' "$u035_out" | grep -q 'start_interval' && { echo "FAIL: 035-U3: grafana has start_interval"; u035_ok=0; }
+[ "$u035_ok" -eq 1 ] && echo "ok: 035-U3: grafana start_period is 15m" || failed=1
+rm -rf "$tmp"
+tmp=""
+
+# Plan 035 U4: the I1 limit of the smoke test is SMOKE_UP_TIMEOUT with the default 1800.
+u035_ok=1
+# shellcheck disable=SC2016
+grep -qF 'SECONDS + ${SMOKE_UP_TIMEOUT:-1800}' "$repo_root/scripts/smoke-test.sh" || { echo "FAIL: 035-U4: test_up has no SMOKE_UP_TIMEOUT default 1800"; u035_ok=0; }
+awk '/^test_up\(\)/ {on = 1} on {print} on && /^}/ {exit}' "$repo_root/scripts/smoke-test.sh" | grep -q '900' && { echo "FAIL: 035-U4: test_up has the value 900"; u035_ok=0; }
+[ "$u035_ok" -eq 1 ] && echo "ok: 035-U4: I1 limit uses SMOKE_UP_TIMEOUT, default 1800" || failed=1
+
+# Plan 035 U5: a bad SMOKE_UP_TIMEOUT stops the smoke test before any docker command.
+tmp="$(mktemp -d)"
+printf '#!/bin/sh\necho called >> "%s/docker-calls"\nexit 1\n' "$tmp" > "$tmp/docker"
+chmod +x "$tmp/docker"
+u035_ok=1
+for value in abc 0 -5 09 ""; do
+  u035_out="$(cd "$repo_root" && PATH="$tmp:$PATH" SMOKE_UP_TIMEOUT="$value" bash scripts/smoke-test.sh 2>&1)"
+  u035_code=$?
+  if [ "$u035_code" -eq 0 ] || ! printf '%s\n' "$u035_out" | grep -qF 'SMOKE_UP_TIMEOUT'; then
+    echo "FAIL: 035-U5: value '$value' gave exit code $u035_code or no error text"
+    u035_ok=0
+  fi
+done
+[ -e "$tmp/docker-calls" ] && { echo "FAIL: 035-U5: the smoke test ran docker with a bad value"; u035_ok=0; }
+# A valid value passes the check. The script then reaches the first docker call, which fails here.
+u035_out="$(cd "$repo_root" && PATH="$tmp:$PATH" SMOKE_UP_TIMEOUT=5 bash scripts/smoke-test.sh 2>&1)"
+printf '%s\n' "$u035_out" | grep -qF 'SMOKE_UP_TIMEOUT must be' && { echo "FAIL: 035-U5: the valid value 5 gave the limit error"; u035_ok=0; }
+[ -e "$tmp/docker-calls" ] || { echo "FAIL: 035-U5: the valid value 5 did not reach docker"; u035_ok=0; }
+[ "$u035_ok" -eq 1 ] && echo "ok: 035-U5: a bad SMOKE_UP_TIMEOUT stops the smoke test with no docker call" || failed=1
+rm -rf "$tmp"
+tmp=""
+
+# Plan 035 U6: the Git Bash blocks of README.md.
+u035_ok=1
+readme="$(tr -d '\r' < "$repo_root/README.md")"
+# shellcheck disable=SC2016
+for text in 'MSYS_NO_PATHCONV=1 docker compose exec identity /identity setup-link' \
+  'MSYS_NO_PATHCONV=1 docker compose exec identity /identity assign-role ' \
+  'MSYS_NO_PATHCONV=1 docker compose exec identity /identity invite ' \
+  'MSYS_NO_PATHCONV=1 docker run --rm --user "$(id -u)" -v "$(cygpath -m "$PWD")/backup-keys:/out"'; do
+  printf '%s\n' "$readme" | grep -qF "$text" || { echo "FAIL: 035-U6: README.md has no line with: $text"; u035_ok=0; }
+  # The label is in the 4 lines before the command: label, empty line, fence, command.
+  printf '%s\n' "$readme" | grep -B4 -F "$text" | grep -qF 'Git Bash on Windows' || { echo "FAIL: 035-U6: no Git Bash label before: $text"; u035_ok=0; }
+done
+# The secrets block has no keygen. The label follows the normal key pair block directly.
+printf '%s\n' "$readme" | awk '/openssl rand -base64 48 > secrets\/helpdesk-webform-key/ {on = 1} on && /^   ```$/ {exit} on {print}' | grep -q 'keygen' \
+  && { echo "FAIL: 035-U6: the secrets block has keygen"; u035_ok=0; }
+printf '%s\n' "$readme" | grep -A3 'keygen --out /out/backup.agekey' | grep -qF 'Git Bash on Windows' \
+  || { echo "FAIL: 035-U6: the label Git Bash on Windows does not follow the key pair block"; u035_ok=0; }
+[ "$u035_ok" -eq 1 ] && echo "ok: 035-U6: README.md has the Git Bash blocks" || failed=1
+
+# Plan 035 U7: the notes in README.md.
+u035_ok=1
+printf '%s\n' "$readme" | grep -qi 'up to 15 minutes' || { echo "FAIL: 035-U7: step 6 has no Grafana note"; u035_ok=0; }
+printf '%s\n' "$readme" | grep -qF 'docs/compose.md#troubleshooting-provision-postgres-gives-password-authentication-failed' || { echo "FAIL: 035-U7: step 6 has no troubleshooting link"; u035_ok=0; }
+[ "$(printf '%s\n' "$readme" | grep -c 'SMOKE_UP_TIMEOUT')" -ge 2 ] || { echo "FAIL: 035-U7: README.md names SMOKE_UP_TIMEOUT fewer than 2 times"; u035_ok=0; }
+# shellcheck disable=SC2016
+printf '%s\n' "$readme" | grep -qF '`.gitattributes` sets LF' || { echo "FAIL: 035-U7: Windows notes have no LF rule"; u035_ok=0; }
+[ "$u035_ok" -eq 1 ] && echo "ok: 035-U7: README.md notes" || failed=1
+
+# Plan 035 U8: docs/compose.md has the troubleshooting section and the Git Bash key pair form.
+u035_ok=1
+compose_doc="$(tr -d '\r' < "$repo_root/docs/compose.md")"
+# shellcheck disable=SC2016
+printf '%s\n' "$compose_doc" | grep -qF '### Troubleshooting: `provision-postgres` gives `password authentication failed`' || { echo "FAIL: 035-U8: no troubleshooting heading"; u035_ok=0; }
+printf '%s\n' "$compose_doc" | awk '/^### Make the key pair/ {on = 1; next} /^### / {on = 0} on {print}' | grep -qF 'MSYS_NO_PATHCONV=1 docker run' || { echo "FAIL: 035-U8: Make the key pair has no Git Bash form"; u035_ok=0; }
+[ "$u035_ok" -eq 1 ] && echo "ok: 035-U8: docs/compose.md troubleshooting and key pair form" || failed=1
+
 if [ "$failed" -ne 0 ]; then
   exit 1
 fi
