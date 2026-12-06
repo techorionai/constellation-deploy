@@ -502,7 +502,7 @@ services:
 
   email:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-email:0.6.0
+    image: ghcr.io/techorionai/constellation-email:0.7.0
     restart: unless-stopped
     read_only: true
     depends_on:
