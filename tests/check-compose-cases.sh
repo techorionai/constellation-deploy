@@ -634,6 +634,13 @@ printf '%s\n' "$compose_doc" | awk '/^### Make the key pair/ {on = 1; next} /^##
 # slug_awk is the GitHub rule for the anchor of a heading: lower case, delete each character that
 # is not a letter, a digit, a space, a hyphen, or an underscore, and change each space to a hyphen.
 # A second heading with the same slug gets -1, a third gets -2, and so on.
+# The rule keeps non-ASCII letters, as GitHub does. It deletes only ASCII punctuation.
+# It changes only ASCII capital letters to lower case, because tolower is not safe for UTF-8 bytes
+# in each locale. A heading with a non-ASCII capital letter gets a wrong slug.
+# Limits of the link parser: it reads only inline links, [text](target). It does not read
+# reference-style links, <...> targets, or targets that contain a closing parenthesis.
+# Markup in a heading, for example a link, is part of the slug text. A page that uses one of
+# these forms is not checked.
 
 # md_links <root> <toc>: 036-U1 and 036-U2. It examines README.md and docs/*.md in <root>.
 # <toc> is 1 to also check the "## Contents" section of each page in docs/ except compose.md.
@@ -644,9 +651,10 @@ md_links() {
     [ -f README.md ] && files+=(README.md)
     for f in docs/*.md; do [ -f "$f" ] && files+=("$f"); done
     awk -v toc="$2" '
-      function slug(h,   t) {
-        t = tolower(h)
-        gsub(/[^a-z0-9 _-]/, "", t)
+      function slug(h,   t, k) {
+        t = h
+        for (k = 1; k <= 26; k++) gsub(substr("ABCDEFGHIJKLMNOPQRSTUVWXYZ", k, 1), substr("abcdefghijklmnopqrstuvwxyz", k, 1), t)
+        gsub(/[]!"#$%&\047()*+,.\/:;<=>?@[\^`{|}~]/, "", t)
         gsub(/ /, "-", t)
         return t
       }
@@ -662,10 +670,9 @@ md_links() {
         for (i = 1; i <= k; i++) p = p (i > 1 ? "/" : "") out[i]
         return p
       }
-      function exists(p,   r) {
-        r = (getline junk < p)
-        close(p)
-        return r >= 0
+      function exists(p) {
+        if (!(p in seen)) seen[p] = (system("[ -e \"" p "\" ]") == 0)
+        return seen[p]
       }
       { sub(/\r$/, "") }
       FNR == 1 { fence = 0; incontents = 0; nfile++; files[nfile] = FILENAME }
@@ -791,8 +798,8 @@ md_links "$repo_root" 0 || u036_ok=0
 fx="$(mktemp -d)"
 tmp="$fx"
 mkdir -p "$fx/ok/docs"
-printf '# Title\n\nSee [a](docs/a.md#same-1) and [b](docs/a.md#code-title).\n\n```sh\n# Hidden\n[x](missing.md)\n```\n' > "$fx/ok/README.md"
-printf '# A\n\n## Same\n\n## Same\n\n## Code `title`\n\n[back](../README.md#title)\n' > "$fx/ok/docs/a.md"
+printf '# Title\n\nSee [a](docs/a.md#same-1), [b](docs/a.md#code-title), [c](docs/a.md#café), and [d](docs/).\n\n```sh\n# Hidden\n[x](missing.md)\n```\n' > "$fx/ok/README.md"
+printf '# A\n\n## Same\n\n## Same\n\n## Code `title`\n\n## Café\n\n[back](../README.md#title)\n' > "$fx/ok/docs/a.md"
 md_links "$fx/ok" 0 > /dev/null || { echo "FAIL: 036-U1: the valid fixture fails"; u036_ok=0; }
 i=0
 for bad_link in 'docs/missing.md' 'docs/a.md#nothing' 'docs/a.md#same-2' 'docs/a.md#hidden'; do
@@ -835,9 +842,23 @@ done < <(cd "$repo_root" && grep -rhoE 'docs/[A-Za-z0-9_-]+\.md' README.md .env.
 if (cd "$repo_root" && grep -rn 'docs/compose\.md' .env.example compose*.yaml config scripts); then
   echo "FAIL: 036-U4: a comment names docs/compose.md"; u036_ok=0
 fi
-if tr -d '\r' < "$repo_root/README.md" | grep -nE 'docs/compose\.md.*"[A-Z]|"[A-Z][^"]*".*docs/compose\.md|\(see docs/compose\.md\)'; then
+# readme_names_section <file>: succeeds if a line has docs/compose.md and a quoted name.
+readme_names_section() {
+  tr -d '\r' < "$1" | grep -nE 'docs/compose\.md.*"[^"]+"|"[^"]+".*docs/compose\.md'
+}
+if readme_names_section "$repo_root/README.md"; then
   echo "FAIL: 036-U4: README.md names docs/compose.md with a section name"; u036_ok=0
 fi
+fx="$(mktemp -d)"
+tmp="$fx"
+for bad_line in 'See the "Backup" section in docs/compose.md.' 'In docs/compose.md, see "upgrade steps".' 'The "Section" is in docs/compose.md.'; do
+  printf '%s\n' "$bad_line" > "$fx/README.md"
+  readme_names_section "$fx/README.md" > /dev/null || { echo "FAIL: 036-U4: no failure for the line: $bad_line"; u036_ok=0; }
+done
+printf 'See the [Docker Compose docs](docs/compose.md).\n' > "$fx/README.md"
+readme_names_section "$fx/README.md" > /dev/null && { echo "FAIL: 036-U4: a line with no section name fails"; u036_ok=0; }
+rm -rf "$fx"
+tmp=""
 [ "$u036_ok" -eq 1 ] && echo "ok: 036-U4: the pages that comments name exist" || failed=1
 
 # Plan 036 U5: the index page has a link to each other page.
