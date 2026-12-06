@@ -594,33 +594,37 @@ printf '%s\n' "$u035_out" | grep -qF 'SMOKE_UP_TIMEOUT must be' && { echo "FAIL:
 rm -rf "$tmp"
 tmp=""
 
-# Plan 035 U6: the Git Bash blocks of README.md.
+# Plan 035 U6: the Git Bash blocks of docs/install.md. Plan 037 decision 12 moved the text from README.md.
 u035_ok=1
-readme="$(tr -d '\r' < "$repo_root/README.md")"
+readme="$(tr -d '\r' < "$repo_root/docs/install.md")"
 # shellcheck disable=SC2016
-for text in 'MSYS_NO_PATHCONV=1 docker compose exec identity /identity setup-link' \
-  'MSYS_NO_PATHCONV=1 docker compose exec identity /identity assign-role ' \
-  'MSYS_NO_PATHCONV=1 docker compose exec identity /identity invite ' \
-  'MSYS_NO_PATHCONV=1 docker run --rm --user "$(id -u)" -v "$(cygpath -m "$PWD")/backup-keys:/out"'; do
-  printf '%s\n' "$readme" | grep -qF "$text" || { echo "FAIL: 035-U6: README.md has no line with: $text"; u035_ok=0; }
+for text in 'MSYS_NO_PATHCONV=1 docker compose exec identity /identity setup-link'   'MSYS_NO_PATHCONV=1 docker compose exec identity /identity assign-role '   'MSYS_NO_PATHCONV=1 docker compose exec identity /identity invite '   'MSYS_NO_PATHCONV=1 docker run --rm --user "$(id -u)" -v "$(cygpath -m "$PWD")/backup-keys:/out"'; do
+  printf '%s
+' "$readme" | grep -qF "$text" || { echo "FAIL: 035-U6: docs/install.md has no line with: $text"; u035_ok=0; }
   # The label is in the 4 lines before the command: label, empty line, fence, command.
-  printf '%s\n' "$readme" | grep -B4 -F "$text" | grep -qF 'Git Bash on Windows' || { echo "FAIL: 035-U6: no Git Bash label before: $text"; u035_ok=0; }
+  printf '%s
+' "$readme" | grep -B4 -F "$text" | grep -qF 'Git Bash on Windows' || { echo "FAIL: 035-U6: no Git Bash label before: $text"; u035_ok=0; }
 done
 # The secrets block has no keygen. The label follows the normal key pair block directly.
-printf '%s\n' "$readme" | awk '/openssl rand -base64 48 > secrets\/helpdesk-webform-key/ {on = 1} on && /^   ```$/ {exit} on {print}' | grep -q 'keygen' \
-  && { echo "FAIL: 035-U6: the secrets block has keygen"; u035_ok=0; }
-printf '%s\n' "$readme" | grep -A3 'keygen --out /out/backup.agekey' | grep -qF 'Git Bash on Windows' \
-  || { echo "FAIL: 035-U6: the label Git Bash on Windows does not follow the key pair block"; u035_ok=0; }
-[ "$u035_ok" -eq 1 ] && echo "ok: 035-U6: README.md has the Git Bash blocks" || failed=1
+printf '%s
+' "$readme" | awk '/openssl rand -base64 48 > secrets\/helpdesk-webform-key/ {on = 1} on && /^```$/ {exit} on {print}' | grep -q 'keygen'   && { echo "FAIL: 035-U6: the secrets block has keygen"; u035_ok=0; }
+printf '%s
+' "$readme" | grep -A3 'keygen --out /out/backup.agekey' | grep -qF 'Git Bash on Windows'   || { echo "FAIL: 035-U6: the label Git Bash on Windows does not follow the key pair block"; u035_ok=0; }
+[ "$u035_ok" -eq 1 ] && echo "ok: 035-U6: docs/install.md has the Git Bash blocks" || failed=1
 
-# Plan 035 U7: the notes in README.md.
+# Plan 035 U7: the notes in docs/install.md and the SMOKE_UP_TIMEOUT count (plan 037 decision 12).
 u035_ok=1
-printf '%s\n' "$readme" | grep -qi 'up to 15 minutes' || { echo "FAIL: 035-U7: step 6 has no Grafana note"; u035_ok=0; }
-printf '%s\n' "$readme" | grep -qF 'docs/operations.md#troubleshooting-provision-postgres-gives-password-authentication-failed' || { echo "FAIL: 035-U7: step 6 has no troubleshooting link"; u035_ok=0; }
-[ "$(printf '%s\n' "$readme" | grep -c 'SMOKE_UP_TIMEOUT')" -ge 2 ] || { echo "FAIL: 035-U7: README.md names SMOKE_UP_TIMEOUT fewer than 2 times"; u035_ok=0; }
+printf '%s
+' "$readme" | grep -qi 'up to 15 minutes' || { echo "FAIL: 035-U7: step 6 has no Grafana note"; u035_ok=0; }
+printf '%s
+' "$readme" | grep -qF 'operations.md#troubleshooting-provision-postgres-gives-password-authentication-failed' || { echo "FAIL: 035-U7: step 6 has no troubleshooting link"; u035_ok=0; }
+[ "$(printf '%s
+' "$readme" | grep -c 'SMOKE_UP_TIMEOUT')" -ge 1 ] || { echo "FAIL: 035-U7: docs/install.md names SMOKE_UP_TIMEOUT fewer than 1 time"; u035_ok=0; }
+[ "$(tr -d '\r' < "$repo_root/README.md" | awk '/^## Tests/ {on = 1; next} /^## / {on = 0} on {print}' | grep -c 'SMOKE_UP_TIMEOUT')" -ge 1 ] || { echo "FAIL: 035-U7: the section Tests of README.md does not name SMOKE_UP_TIMEOUT"; u035_ok=0; }
 # shellcheck disable=SC2016
-printf '%s\n' "$readme" | grep -qF '`.gitattributes` sets LF' || { echo "FAIL: 035-U7: Windows notes have no LF rule"; u035_ok=0; }
-[ "$u035_ok" -eq 1 ] && echo "ok: 035-U7: README.md notes" || failed=1
+printf '%s
+' "$readme" | grep -qF '`.gitattributes` sets LF' || { echo "FAIL: 035-U7: Windows notes have no LF rule"; u035_ok=0; }
+[ "$u035_ok" -eq 1 ] && echo "ok: 035-U7: docs/install.md notes" || failed=1
 
 # Plan 035 U8: docs/operations.md has the troubleshooting section and the Git Bash key pair form.
 u035_ok=1
@@ -921,6 +925,207 @@ for f in "$repo_root/README.md" "$repo_root"/docs/*.md; do
   ' || { echo "FAIL: 036-U13: $f names a repository with no link"; u036_ok=0; }
 done
 [ "$u036_ok" -eq 1 ] && echo "ok: 036-U13: step reference and repository links" || failed=1
+
+# Plan 037: the one install procedure, its checks and troubleshooting, the names table, and one command form.
+# install_steps <file>: 037-U2. Each "### Step" section has exactly one line that starts with "You should see:".
+# A section ends at the next heading. Lines in fenced code blocks are not read.
+install_steps() {
+  tr -d '\r' < "$1" | awk '
+    /^```/ { fence = !fence; next }
+    fence { next }
+    /^#+ / {
+      if (inst) { if (cnt != 1) { print "FAIL: 037-U2: " name ": " cnt " lines that start with You should see:"; bad = 1 } }
+      inst = ($0 ~ /^### Step /); name = $0; cnt = 0; if (inst) steps++
+      next
+    }
+    inst && /^You should see:/ { cnt++ }
+    END {
+      if (inst && cnt != 1) { print "FAIL: 037-U2: " name ": " cnt " lines that start with You should see:"; bad = 1 }
+      if (steps < 14) { print "FAIL: 037-U2: fewer than 14 Step headings"; bad = 1 }
+      exit bad
+    }'
+}
+
+# install_keys <file>: 037-U3. Each key is in a row of the table in the section Troubleshooting.
+install_keys() {
+  local key section
+  section="$(tr -d '\r' < "$1" | awk '/^## Troubleshooting/ {on = 1; next} /^## / {on = 0} on && /^\|/ {print}')"
+  for key in 'unhealthy' 'change-me' 'chown' 'redirect_uri' 'sender_not_allowed' 'identity-clients.yaml' 'port is already allocated' 'password authentication failed' 'Grafana' 'GRAFANA_ADMIN_PASSWORD' 'sender-rules' 'invite'; do
+    printf '%s\n' "$section" | grep -qF "$key" || { echo "FAIL: 037-U3: no table row has the key: $key"; return 1; }
+  done
+}
+
+# command_forms <root>: 037-U7. No code block line starts with a bare service command, and no inline code span
+# is a bare service command with a command name.
+command_forms() {
+  local f bad=0
+  for f in "$1/README.md" "$1"/docs/*.md; do
+    tr -d '\r' < "$f" | awk -v F="$f" '
+      /^[ \t]*```/ { fence = !fence; next }
+      fence {
+        line = $0; sub(/^[ \t]+/, "", line)
+        if (line ~ /^\/?(identity|email|helpdesk|pager|events|audit) [a-z]/) { print "FAIL: 037-U7: " F ":" FNR ": " line; bad = 1 }
+        next
+      }
+      {
+        line = $0
+        while (match(line, /`(identity|email|helpdesk|pager|events|audit) [a-z][a-z-]*[^`]*`/)) {
+          print "FAIL: 037-U7: " F ":" FNR ": " substr(line, RSTART, RLENGTH); bad = 1
+          line = substr(line, RSTART + RLENGTH)
+        }
+      }
+      END { exit bad }' || bad=1
+  done
+  return "$bad"
+}
+
+# git_bash_forms <root>: 037-U8. A code block with docker compose exec <service> /<service> needs the
+# MSYS_NO_PATHCONV=1 form or a link to the Git Bash note in the same section.
+git_bash_forms() {
+  local f bad=0
+  for f in "$1/README.md" "$1"/docs/*.md; do
+    tr -d '\r' < "$f" | awk -v F="$f" '
+      function close_section() {
+        if (need && !ok) { print "FAIL: 037-U8: " F ": the section of line " first " has no Git Bash form or link"; bad = 1 }
+        need = 0; ok = 0
+      }
+      /^[ \t]*```/ { fence = !fence; next }
+      fence && /docker compose (exec|run)[^`]* \/[a-z]+ / { if (!need) first = FNR; need = 1 }
+      /MSYS_NO_PATHCONV=1/ || /install\.md#windows-notes/ { ok = 1 }
+      !fence && /^#+ / { close_section() }
+      END { close_section(); exit bad }' || bad=1
+  done
+  return "$bad"
+}
+
+# u037_services <override files or empty>: the services of docker compose config, one for each line.
+u037_services() {
+  (
+    cd "$repo_root" || exit 1
+    args=(--env-file .env.example -f compose.yaml)
+    for file in $1; do args+=(-f "$file"); done
+    CONSTELLATION_ENV_FILE=.env.example BACKUP_AGE_IDENTITY_FILE=./k HELPDESK_WEBFORM_KEY_FILE=./k \
+      BACKUP_S3_BUCKET=bucket BACKUP_S3_ACCESS_KEY_ID_FILE=./k BACKUP_S3_SECRET_ACCESS_KEY_FILE=./k \
+      EVENTS_SECRETS_PREVIOUS_KEYS_FILE=./k \
+      docker compose "${args[@]}" --profile '*' config --services
+  )
+}
+
+# 037-U1: step 0 clones the repository and checks out a tag. 037-U9: it names the checked-out tag.
+u037_ok=1
+install_doc="$(tr -d '\r' < "$repo_root/docs/install.md")"
+step0="$(printf '%s\n' "$install_doc" | awk '/^### Step 0\./ {on = 1; next} /^#+ / {on = 0} on {print}')"
+printf '%s\n' "$step0" | grep -qF 'git clone https://github.com/techorionai/constellation-deploy.git' || { echo "FAIL: 037-U1: step 0 has no git clone line"; u037_ok=0; }
+printf '%s\n' "$step0" | grep -qF 'git checkout v' || { echo "FAIL: 037-U1: step 0 has no git checkout v line"; u037_ok=0; }
+printf '%s\n' "$step0" | grep -qF 'checked-out tag' || { echo "FAIL: 037-U9: step 0 has no text checked-out tag"; u037_ok=0; }
+[ "$u037_ok" -eq 1 ] && echo "ok: 037-U1, 037-U9: step 0 clones and checks out a tag" || failed=1
+
+# 037-U2: one You should see line for each step. A fixture with 2 lines in one step fails.
+u037_ok=1
+install_steps "$repo_root/docs/install.md" || u037_ok=0
+fx="$(mktemp -d)"
+tmp="$fx"
+{ for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13; do printf '### Step %s. A\n\nYou should see: x\n\n' "$i"; done; printf '### Step 14. B\n\nYou should see: x\n\nYou should see: y\n'; } > "$fx/a.md"
+out="$(install_steps "$fx/a.md")" && { echo "FAIL: 037-U2: no failure for a step with 2 lines"; u037_ok=0; }
+printf '%s\n' "$out" | grep -q 'FAIL: 037-U2' || { echo "FAIL: 037-U2: no FAIL line for a step with 2 lines"; u037_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u037_ok" -eq 1 ] && echo "ok: 037-U2: each step has one You should see line" || failed=1
+
+# 037-U3: the troubleshooting table has a row for each key.
+u037_ok=1
+install_keys "$repo_root/docs/install.md" || u037_ok=0
+fx="$(mktemp -d)"
+tmp="$fx"
+printf '## Troubleshooting\n\n| a | b | c |\n| - | - | - |\n| unhealthy | x | y |\n' > "$fx/a.md"
+install_keys "$fx/a.md" > /dev/null && { echo "FAIL: 037-U3: no failure for a table with missing keys"; u037_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u037_ok" -eq 1 ] && echo "ok: 037-U3: the troubleshooting table has the keys" || failed=1
+
+# 037-U4: the README links to the procedure and has no docker compose up line in a code block.
+u037_ok=1
+readme_text="$(tr -d '\r' < "$repo_root/README.md")"
+printf '%s\n' "$readme_text" | grep -qF '](docs/install.md' || { echo "FAIL: 037-U4: README.md has no link to docs/install.md"; u037_ok=0; }
+printf '%s\n' "$readme_text" | awk '/^[ \t]*```/ {fence = !fence; next} fence && /docker compose.* up/ {print}' | grep -q . \
+  && { echo "FAIL: 037-U4: README.md has a docker compose up line in a code block"; u037_ok=0; }
+[ "$u037_ok" -eq 1 ] && echo "ok: 037-U4: README.md has one procedure only" || failed=1
+
+# 037-U5: each service has a row in the Services table of README.md. webhook-receiver has no row.
+u037_ok=1
+if command -v docker > /dev/null 2>&1; then
+  rows="$(printf '%s\n' "$readme_text" | awk '/^## Services/ {on = 1; next} /^## / {on = 0} on && /^\| `/ {print}')"
+  for override in "" compose.backup-restore.yaml "compose.backup-s3.yaml compose.backup-restore.yaml compose.backup-restore-s3.yaml" compose.backup-s3.yaml compose.events-rotation.yaml compose.ses.yaml compose.webform.yaml; do
+    if ! services="$(u037_services "$override" 2>&1)"; then
+      echo "FAIL: 037-U5: docker compose config failed for: ${override:-compose.yaml}: $services"; u037_ok=0; continue
+    fi
+    while IFS= read -r svc; do
+      [ "$svc" = "webhook-receiver" ] && continue
+      printf '%s\n' "$rows" | grep -qF "| \`$svc\` |" || { echo "FAIL: 037-U5: no row in the Services table for: $svc"; u037_ok=0; }
+    done <<< "$services"
+  done
+  printf '%s\n' "$rows" | grep -qF '| `backup-restore` |' || { echo "FAIL: 037-U5: no row for backup-restore"; u037_ok=0; }
+  printf '%s\n' "$rows" | grep -qF '| `webhook-receiver` |' && { echo "FAIL: 037-U5: a row for webhook-receiver"; u037_ok=0; }
+  [ "$u037_ok" -eq 1 ] && echo "ok: 037-U5: each service has a row in the Services table" || failed=1
+else
+  echo "skip: 037-U5: docker is not available"
+fi
+
+# 037-U6: each mapped variable of the environment of a service has a row in the Names table.
+u037_ok=1
+names="$(tr -d '\r' < "$repo_root/docs/configuration.md" | awk '/^## Names/ {on = 1; next} /^## / {on = 0} on {print}')"
+while IFS=$'\t' read -r var key; do
+  [ -n "$var" ] || continue
+  printf '%s\n' "$names" | grep -qF "| \`$var\` | \`$key\`" || { echo "FAIL: 037-U6: no row in the Names table for $var and $key"; u037_ok=0; }
+done < <(cd "$repo_root" && for f in compose.yaml compose.*.yaml; do awk '
+  /^services:/ { ins = 1; next }
+  /^[a-z]/ { ins = 0 }
+  ins && /^    environment:/ { env = 1; next }
+  ins && /^    [a-z_]+:/ { env = 0 }
+  ins && env && /^      [A-Z_0-9]+: / {
+    key = $1; sub(/:$/, "", key); s = $0; sub(/^[^:]+: */, "", s)
+    while (match(s, /\$\{[A-Z_0-9]+/)) { v = substr(s, RSTART + 2, RLENGTH - 2); s = substr(s, RSTART + RLENGTH); if (v != key) print v "\t" key }
+  }' "$f"; done | sort -u)
+printf '%s\n' "$names" | grep -F 'IDENTITY_CLIENTS_PATH' | grep -qF 'IDENTITY_CLIENTS_FILE' || { echo "FAIL: 037-U6: the Names section has no note with IDENTITY_CLIENTS_PATH and IDENTITY_CLIENTS_FILE"; u037_ok=0; }
+[ "$u037_ok" -eq 1 ] && echo "ok: 037-U6: the Names table has each mapped variable" || failed=1
+
+# 037-U7: one command form. A fixture with a bare form fails.
+u037_ok=1
+command_forms "$repo_root" || u037_ok=0
+fx="$(mktemp -d)"
+tmp="$fx"
+mkdir -p "$fx/docs"
+printf '# T\n\nRun `identity invite` now.\n' > "$fx/README.md"
+: > "$fx/docs/a.md"
+command_forms "$fx" > /dev/null && { echo "FAIL: 037-U7: no failure for an inline bare form"; u037_ok=0; }
+printf '# T\n\n```sh\nidentity rotate-signing-keys --force\n```\n' > "$fx/README.md"
+command_forms "$fx" > /dev/null && { echo "FAIL: 037-U7: no failure for a block with a bare form"; u037_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u037_ok" -eq 1 ] && echo "ok: 037-U7: one command form" || failed=1
+
+# 037-U8: each exec block has the Git Bash form or a link. A fixture with no form fails.
+u037_ok=1
+git_bash_forms "$repo_root" || u037_ok=0
+fx="$(mktemp -d)"
+tmp="$fx"
+mkdir -p "$fx/docs"
+printf '# T\n\n```sh\ndocker compose exec identity /identity setup-link\n```\n' > "$fx/README.md"
+: > "$fx/docs/a.md"
+git_bash_forms "$fx" > /dev/null && { echo "FAIL: 037-U8: no failure for a block with no Git Bash form"; u037_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u037_ok" -eq 1 ] && echo "ok: 037-U8: the exec blocks have the Git Bash form or a link" || failed=1
+
+# 037-U10: 035-U6 fails on a copy of docs/install.md with keygen in the secrets block.
+u037_ok=1
+fx="$(mktemp -d)"
+tmp="$fx"
+tr -d '\r' < "$repo_root/docs/install.md" | sed 's|^openssl rand -base64 48 > secrets/helpdesk-webform-key$|&\nkeygen|' > "$fx/install.md"
+printf '%s\n' "$(cat "$fx/install.md")" | awk '/openssl rand -base64 48 > secrets\/helpdesk-webform-key/ {on = 1} on && /^```$/ {exit} on {print}' | grep -q 'keygen' || { echo "FAIL: 037-U10: the keygen fixture is not found by the 035-U6 check"; u037_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u037_ok" -eq 1 ] && echo "ok: 037-U10: 035-U6 finds keygen in the secrets block" || failed=1
 
 if [ "$failed" -ne 0 ]; then
   exit 1
