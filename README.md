@@ -80,6 +80,8 @@ These steps run the whole platform on one computer with Docker. They are for a t
    docker compose run --rm --no-deps -T email sender-rules create --app pager --kind address --value <PAGER_EMAIL_FROM>
    ```
 
+   Each command prints `created <id>` or `exists <id>` in about 10 seconds. If a command does not end or stops with an error, see "Troubleshooting: an email CLI command does not end" in `docs/compose.md`.
+
 10. Open the URLs in the table below.
 11. Optional: run `bash scripts/smoke-test.sh`. It uses its own Compose project, so it does not change the local data. It needs `jq` and takes some minutes.
 12. Stop the stack with `docker compose -f compose.yaml -f compose.webform.yaml down`. The command `down -v` also removes all data.

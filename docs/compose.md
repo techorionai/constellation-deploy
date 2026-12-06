@@ -394,7 +394,7 @@ The install makes no sender rule. An email admin makes it. Without the rule, eac
 docker compose run --rm --no-deps -T email sender-rules create --app helpdesk --kind address --value support@example.com
 ```
 
-The command prints `created <id>`, or `exists <id>` if the rule exists. Use `--no-deps` so that Compose does not check the dependencies again on a stack that runs. The command `sender-rules list --app helpdesk` shows the rules, and `sender-rules delete --id <id>` deletes one. The second way is the email API with a token that has the scope `email:sender:write`:
+The command prints `created <id>`, or `exists <id>` if the rule exists. Use `--no-deps` so that Compose does not check the dependencies again on a stack that runs. The command `sender-rules list --app helpdesk` shows the rules, and `sender-rules delete --id <id>` deletes one. If a command does not end, see "Troubleshooting: an email CLI command does not end". The second way is the email API with a token that has the scope `email:sender:write`:
 
 ```sh
 curl -fsS -X POST http://<email host>:8080/v1/sender-rules \
@@ -481,7 +481,7 @@ The override file sets `HELPDESK_WEBFORM__ENABLED` to `true` and `HELPDESK_WEBFO
 
 ## Email service
 
-The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.6.0`, the database `email`, and the Valkey user `email`. It publishes no host port. The override file `compose.ses.yaml` publishes `${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}` for the SES notification endpoint (see "SES provider"). Callers are in the network `services`. The service is also on the network `mail`, which it shares only with Mailpit. The admin port `9090` is not published.
+The service `email` sends email for the platform. It uses the image `ghcr.io/techorionai/constellation-email:0.7.0`, the database `email`, and the Valkey user `email`. It publishes no host port. The override file `compose.ses.yaml` publishes `${EMAIL_BIND:-127.0.0.1}:${EMAIL_PORT:-8082}` for the SES notification endpoint (see "SES provider"). Callers are in the network `services`. The service is also on the network `mail`, which it shares only with Mailpit. The admin port `9090` is not published.
 
 The email domain has provider-independent ports. The variable `EMAIL_PROVIDER` selects the provider with config only. The default is `EMAIL_PROVIDER=smtp`. The providers are `smtp` and `ses`. A change of the provider is a change of config, not of code (see "Select the email provider"). `compose.yaml` requires no variable of one provider, so `docker compose config` works for both providers. The email service checks the variables of the selected provider at start and names a missing variable.
 
@@ -550,7 +550,7 @@ With `EMAIL_PROVIDER=ses`, the email service sends through Amazon SES and gets t
 
 AWS credentials. Do not write an AWS credential in `compose.yaml`, `compose.ses.yaml`, or `.env.example`. Static check 10 stops `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, and `AWS_PROFILE` in these 3 files. Prefer an IAM role. On EC2, the instance metadata needs IMDSv2 with a hop limit of 2, because the container is in a bridge network.
 
-Warning about the hop limit. With the hop limit 2, each container on the host can get the credentials of the instance role, not only the email service. A container with a flaw or a bad image can then call the SES operations that the role allows. Reduce the risk: give the role only `ses:SendEmail` and `ses:SendRawEmail`, with a `ses:FromAddress` condition where possible. Or block the address `169.254.169.254` for the other containers with a firewall rule on the host. Or use a static key from the secrets store, as the next paragraph shows. Run only images that you trust on this host. For a static key, set `EMAIL_SES_ACCESS_KEY_ID` in `.env`. Put the secret in the secrets store. The command reads it from standard input:
+Warning about the hop limit. With the hop limit 2, each container on the host can get the credentials of the instance role, not only the email service. A container with a flaw or a bad image can then call the SES operations that the role allows. Reduce the risk: give the role only `ses:SendEmail` and `ses:SendRawEmail`, with a `ses:FromAddress` condition where possible. Or block the address `169.254.169.254` for the other containers with a firewall rule on the host. Or use a static key from the secrets store, as the next paragraph shows. Run only images that you trust on this host. For a static key, set `EMAIL_SES_ACCESS_KEY_ID` in `.env`. Put the secret in the secrets store. Start the stack with `docker compose up -d` before this step. The command reads it from standard input:
 
 ```sh
 docker compose run --rm -T email secrets put ses/secret-access-key < ses-secret-access-key.txt
@@ -657,7 +657,7 @@ sudo chown 65532:65532 secrets/email-master-key && chmod 0400 secrets/email-mast
 
 On Docker Desktop, use `chmod 0444` on the file and keep the mode `0700` on the folder `secrets/`. Keep a copy of the file. The stored secrets are unreadable without it. Never put the key in `.env`.
 
-If the SMTP server needs a login, set `EMAIL_SMTP_USERNAME` in `.env`. Then put the password in the secrets store. The command reads the password from standard input, so it is not in the shell history or in the list of processes. `-T` gives the standard input to the command:
+If the SMTP server needs a login, set `EMAIL_SMTP_USERNAME` in `.env`. Then start the stack with `docker compose up -d`. Then put the password in the secrets store. The command reads the password from standard input, so it is not in the shell history or in the list of processes. `-T` gives the standard input to the command:
 
 ```sh
 docker compose run --rm -T email secrets put smtp/password < smtp-password.txt
@@ -688,7 +688,27 @@ Open the UI at `http://127.0.0.1:8025` to see each email that the service sent. 
 
 See "Upgrade from v0.10.0 to v0.11.0". The smoke test makes the clients `smoke_email` (role `email:sender`) and `smoke_email_admin` (role `email:admin`). The admin makes a sender rule and a template. The sender sends the template to Mailpit, and the test reads the message from the Mailpit API. Then it examines the audit entry, the 7 event types, the denied cases, the refusal of the inbound read API, the secrets store, and the logs (checks E1 to E16).
 
-The checks 027-S1 to 027-S6 run the commands `assign-role` and `list-roles` of identity and `sender-rules create` and `sender-rules list` of the email service. They examine the output, the repeat of a command, the unknown role, and the invalid value. The email image of this release is `0.6.0` and the identity image is `0.11.0`.
+The checks 027-S1 to 027-S7 run the commands `assign-role` and `list-roles` of identity and `sender-rules create` and `sender-rules list` of the email service. They examine the output, the repeat of a command, the unknown role, and the invalid value. The check 027-S7 runs `sender-rules create --app pager` two times. Each email CLI call of the smoke test has the flag `--timeout 60s` and an outer limit of 120 seconds. The email image of this release is `0.7.0` and the identity image is `0.11.0`.
+
+### Troubleshooting: an email CLI command does not end
+
+The commands `sender-rules` and `secrets` of the email service normally end in about 10 seconds on Docker Desktop. They run no migration and take no migration lock. They read the version of each migration set, and then they run the command. Each command has the flag `--timeout`. The default is `60s`. Put the flag after the subcommand and before the other flags and arguments, for example `sender-rules create --timeout 60s --app pager --kind address --value <address>`. The Go flag parser stops at the first argument that is not a flag. The command ends in the value of `--timeout` plus 2 seconds at most. A second Ctrl+C stops the process at once.
+
+The command can give one of these errors:
+
+1. `<subcommand>: time limit <d> passed while <step>.` The step is `connect`, `migration check: <set name>`, or `command`. A session of the database holds a lock, or the database does not answer. Do these steps:
+   1. Run `docker compose ps email postgres`. Both services must be healthy.
+   2. Look for a session that holds a lock on the table `sender_rules`. Run these queries:
+
+      ```sh
+      docker compose exec -T postgres psql -U postgres -d email -c "SELECT pid, state, wait_event_type, left(query, 80) AS query FROM pg_stat_activity WHERE datname = 'email'"
+      docker compose exec -T postgres psql -U postgres -d email -c "SELECT l.pid, l.mode, l.granted, c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname = 'sender_rules'"
+      ```
+   3. End the session that holds the lock. Then run the command again.
+2. `migration set <set> is not current. Start the email service first`: the email service did not run the migrations of this version. Run `docker compose up -d email` and wait until it is healthy. Then run the command again. This error is normal on a new database before the first start of the email service.
+3. `migration set <set> has a dirty version <v>`: a migration stopped in the middle. Read `docker compose logs email` of the last start. See "A migration set has a dirty version" in [docs/operations.md of constellation-email at the tag v0.7.0](https://github.com/techorionai/constellation-email/blob/v0.7.0/docs/operations.md). The section "A CLI command does not end" in the same file gives more data.
+
+If a command still does not end after the steps above, the cause can be outside the email binary, for example a stalled `docker compose run` on Docker Desktop. Restart Docker Desktop, or use the email API as the second way (see "Email replies").
 
 ## Pager service
 
@@ -721,7 +741,7 @@ The install makes no sender rule. A sender rule allows a real address, so an ema
 docker compose run --rm --no-deps -T email sender-rules create --app pager --kind address --value pager@example.com
 ```
 
-The command prints `created <id>`, or `exists <id>` if the rule exists. Use `--no-deps` so that Compose does not check the dependencies again on a stack that runs. The second way is the email API with a token that has the scope `email:sender:write`:
+The command prints `created <id>`, or `exists <id>` if the rule exists. Use `--no-deps` so that Compose does not check the dependencies again on a stack that runs. If a command does not end, see "Troubleshooting: an email CLI command does not end". The second way is the email API with a token that has the scope `email:sender:write`:
 
 ```sh
 curl -fsS -X POST http://<email host>:8080/v1/sender-rules \
@@ -1211,6 +1231,20 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.20.x to v0.20.5
+
+The release `v0.20.5` changes the email image from `0.6.0` to `0.7.0`. The new image has the flag `--timeout` for the commands `sender-rules` and `secrets`, and it sets a lock time limit and a statement time limit on the connection of each command. It adds no setting and no migration. One behavior change: the commands `sender-rules` and `secrets` no longer run the migrations. On a new database, start the email service one time before the first command. If you do not, the command stops with exit 1 and the error `migration set <set> is not current. Start the email service first`. The smoke test uses the flag `--timeout 60s` and an outer limit of 120 seconds for each email CLI call. Do these steps in this order:
+
+1. Get the files of the release `v0.20.5`.
+2. Run `docker compose pull email` and `docker compose up -d email`. If you use the web form, use the same two `-f` options as before (see "Web form in the helpdesk").
+
+See "Troubleshooting: an email CLI command does not end" for the errors of the new commands.
+
+### Roll back to v0.20.4
+
+1. Get the files of the release `v0.20.4`. Run `docker compose up -d`. The files set the email image `0.6.0`.
+2. The database does not change, so no other step is necessary.
 
 ## Upgrade from v0.20.x to v0.20.4
 

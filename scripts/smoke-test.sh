@@ -1977,17 +1977,49 @@ test_helpdesk_reply() {
   done
 }
 
-# Checks of plan 027 (test IDs 027-S1 to 027-S6): the subcommands assign-role and list-roles of identity and
+# Checks of plan 027 (test IDs 027-S1 to 027-S7): the subcommands assign-role and list-roles of identity and
 # sender-rules of the email service. They run after 049-S2, so the sender rule of the helpdesk exists. The
 # identity command runs in the identity container. The email command runs in a new container with no
 # dependencies (--no-deps), as an operator does it on a stack that runs.
 cli_role_email="smoke-cli-role@example.test"
 cli_rule_value="smoke-cli@example.test"
 
+# Run "dc run" for the email service with an outer time limit of 120 s (plan 032, D2). The caller gives
+# --timeout 60s to the email CLI, so the CLI ends the command first with a clear error. The outer limit ends the
+# Compose client if the cause is outside the binary. Arguments: the arguments of "dc run" after "run". The
+# standard input passes unchanged and is never logged. On exit code 124 or 137, it writes a message to
+# $key_dir/cli-err and the state of the containers to $key_dir/cli-timeout.log.
+email_timeout_warned=0
+email_dc_run() {
+  local code=0
+  if ! command -v timeout >/dev/null 2>&1; then
+    if [ "$email_timeout_warned" = "0" ]; then
+      echo "warning: timeout is not installed. The email CLI runs with no outer time limit." >&2
+      email_timeout_warned=1
+    fi
+    dc run "$@"
+    return
+  fi
+  project="$project" env_file="$env_file" webform_on="$webform_on" \
+    timeout --kill-after=10s 120s bash -c "$(declare -f dc)"'; dc run "$@"' _ "$@" || code=$?
+  if [ "$code" = "124" ] || [ "$code" = "137" ]; then
+    echo "email CLI did not end in 120 s: $*" >>"$key_dir/cli-err"
+    # SIGKILL stops the Compose client but not the run container. Write the state first, then remove the container.
+    {
+      dc ps -a
+      dc logs --no-color --tail 50 email postgres
+    } >"$key_dir/cli-timeout.log" 2>&1
+    docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=email" \
+      --filter "label=com.docker.compose.oneoff=True" | xargs -r docker rm -f >>"$key_dir/cli-timeout.log" 2>&1 || true
+  fi
+  return "$code"
+}
+
 # Run the email sender-rules command. Arguments: the arguments after "email". It writes the output to
-# $key_dir/cli-out and $key_dir/cli-err and gives the exit code of the command.
+# $key_dir/cli-out and $key_dir/cli-err and gives the exit code of the command. The caller puts
+# --timeout 60s after the subcommand.
 email_cli() {
-  dc run --rm --no-deps -T email "$@" >"$key_dir/cli-out" 2>"$key_dir/cli-err"
+  email_dc_run --rm --no-deps -T email "$@" >"$key_dir/cli-out" 2>"$key_dir/cli-err"
 }
 
 # 027-S1: assign-role gives exit 0 and the output "assigned", with no note: line on stderr. A second run gives
@@ -2021,16 +2053,16 @@ test_cli_list_roles() {
 # gives "exists <id>" too.
 test_cli_sender_rule_create() {
   local out first second
-  email_cli sender-rules create --app helpdesk --kind address --value "$cli_rule_value" ||
+  email_cli sender-rules create --timeout 60s --app helpdesk --kind address --value "$cli_rule_value" ||
     { echo "create failed: $(cat "$key_dir/cli-out" "$key_dir/cli-err")"; return 1; }
   out="$(cat "$key_dir/cli-out")"
   case "$out" in "created "*) first="${out#created }" ;; *) echo "create gave '$out'"; return 1 ;; esac
   printf '%s' "$first" >"$key_dir/cli-rule-id"
-  email_cli sender-rules create --app helpdesk --kind address --value "$cli_rule_value" ||
+  email_cli sender-rules create --timeout 60s --app helpdesk --kind address --value "$cli_rule_value" ||
     { echo "the second create failed: $(cat "$key_dir/cli-out" "$key_dir/cli-err")"; return 1; }
   second="$(cat "$key_dir/cli-out")"
   [ "$second" = "exists $first" ] || { echo "the second create gave '$second', not 'exists $first'"; return 1; }
-  email_cli sender-rules create --app helpdesk --kind address --value "$(helpdesk_from)" ||
+  email_cli sender-rules create --timeout 60s --app helpdesk --kind address --value "$(helpdesk_from)" ||
     { echo "the create of the 049-S2 rule failed: $(cat "$key_dir/cli-out" "$key_dir/cli-err")"; return 1; }
   [ "$(cut -d' ' -f1 "$key_dir/cli-out")" = "exists" ] || { echo "the 049-S2 rule gave: $(cat "$key_dir/cli-out")"; return 1; }
 }
@@ -2040,7 +2072,7 @@ test_cli_sender_rule_list() {
   local id
   id="$(cat "$key_dir/cli-rule-id" 2>/dev/null)"
   [ -n "$id" ] || { echo "no rule ID from 027-S3"; return 1; }
-  email_cli sender-rules list --app helpdesk || { echo "list failed: $(cat "$key_dir/cli-err")"; return 1; }
+  email_cli sender-rules list --timeout 60s --app helpdesk || { echo "list failed: $(cat "$key_dir/cli-err")"; return 1; }
   grep -qxF "$id helpdesk address $cli_rule_value" "$key_dir/cli-out" || { echo "list gave: $(cat "$key_dir/cli-out")"; return 1; }
 }
 
@@ -2055,10 +2087,33 @@ test_cli_unknown_role() {
 # 027-S6: sender-rules create with a value that is not an address gives exit 1 and the validation text.
 test_cli_sender_rule_invalid() {
   local code=0
-  email_cli sender-rules create --app helpdesk --kind address --value example.com || code=$?
+  email_cli sender-rules create --timeout 60s --app helpdesk --kind address --value example.com || code=$?
   [ "$code" = "1" ] || { echo "create with an invalid value gave exit code $code"; return 1; }
   grep -q '^sender-rules create failed: ' "$key_dir/cli-err" || { echo "the error text is: $(cat "$key_dir/cli-err")"; return 1; }
   grep -qF 'value' "$key_dir/cli-err" || { echo "the error is not a validation error of the value: $(cat "$key_dir/cli-err")"; return 1; }
+}
+
+# 027-S7: sender-rules create with --app pager gives "created <id>", then "exists <id>" with the same ID. Each
+# run ends in less than 120 s. The list for the app pager has the rule. The value differs from the rule of 022-S2.
+test_cli_sender_rule_pager() {
+  local out first second start took pager_value
+  pager_value="smoke-cli-pager@example.test"
+  start="$SECONDS"
+  email_cli sender-rules create --timeout 60s --app pager --kind address --value "$pager_value" ||
+    { echo "pager create failed: $(cat "$key_dir/cli-out" "$key_dir/cli-err")"; return 1; }
+  took=$((SECONDS - start))
+  [ "$took" -lt 120 ] || { echo "the first pager create took $took s"; return 1; }
+  out="$(cat "$key_dir/cli-out")"
+  case "$out" in "created "*) first="${out#created }" ;; *) echo "pager create gave '$out'"; return 1 ;; esac
+  start="$SECONDS"
+  email_cli sender-rules create --timeout 60s --app pager --kind address --value "$pager_value" ||
+    { echo "the second pager create failed: $(cat "$key_dir/cli-out" "$key_dir/cli-err")"; return 1; }
+  took=$((SECONDS - start))
+  [ "$took" -lt 120 ] || { echo "the second pager create took $took s"; return 1; }
+  second="$(cat "$key_dir/cli-out")"
+  [ "$second" = "exists $first" ] || { echo "the second pager create gave '$second', not 'exists $first'"; return 1; }
+  email_cli sender-rules list --timeout 60s --app pager || { echo "pager list failed: $(cat "$key_dir/cli-err")"; return 1; }
+  grep -qxF "$first pager address $pager_value" "$key_dir/cli-out" || { echo "pager list gave: $(cat "$key_dir/cli-out")"; return 1; }
 }
 
 # 049-S5: a token with the scope helpdesk:ticket:write only cannot reply. The result is 403 insufficient_scope,
@@ -2545,7 +2600,7 @@ test_email_audience() {
 }
 
 email_run_secret_put() {
-  printf '%s' "$1" | dc run --rm -T email secrets put smtp/password
+  printf '%s' "$1" | email_dc_run --rm -T email secrets put --timeout 60s smtp/password
 }
 
 # E11: the command "secrets put" stores the SMTP password. The database has no plain value. The
@@ -3815,6 +3870,7 @@ run_check "027-S3: sender-rules create gives created, then exists, also for the 
 run_check "027-S4: sender-rules list has the new rule" test_cli_sender_rule_list
 run_check "027-S5: assign-role with an unknown role gives exit 1 and the manifest text" test_cli_unknown_role
 run_check "027-S6: sender-rules create with an invalid value gives exit 1" test_cli_sender_rule_invalid
+run_check "027-S7: sender-rules create with --app pager gives created, then exists" test_cli_sender_rule_pager
 run_check "049-S5: a reply with no helpdesk:ticket:reply gives 403 and a denied entry" test_helpdesk_reply_denied
 run_check "049-S3: an inbound event with an unknown ID gives the outcome expired" test_helpdesk_inbound_event
 run_check "UI1: helpdesk serves the UI with the security headers" test_ui_root
