@@ -776,7 +776,7 @@ http_code() {
 
 # Plan 030 I2 (D10). 30 requests to /oauth/authorize with no query give 400 each. A Valkey stall of more
 # than 2 seconds gives 503, and the bucket limit gives 429. Then the Valkey latency monitor has no event of
-# 2000 ms or more. LATENCY LATEST has 4 lines for each event: name, time, latest, maximum.
+# 2000 ms or more. LATENCY LATEST has 4 or 6 lines for each event (see the filter).
 test_valkey_latency() {
   local i out code latest
   # Clear the events of the provisioning and of the restarts of earlier checks.
@@ -791,8 +791,10 @@ test_valkey_latency() {
     fi
   done
   latest="$(vk_admin LATENCY LATEST 2>&1 | tr -d '\r')"
-  # Column 4 of the output is the maximum latency of the event in ms.
-  if printf '%s\n' "$latest" | awk 'NR % 4 == 0 && $1 + 0 >= 2000 { found = 1 } END { exit !found }'; then
+  # Valkey 9.0.7 gives 6 lines for each event: name, time, latest, maximum, sum, count. Older versions
+  # give 4 lines. A line that is not a number is the name of an event. The 3rd number after it is the
+  # maximum latency of the event in ms. The numbers after the maximum do not matter.
+  if printf '%s\n' "$latest" | awk '/^[0-9]+$/ { n++; if (n == 3 && $1 + 0 >= 2000) found = 1; next } NF { n = 0 } END { exit !found }'; then
     echo "Valkey recorded an event of 2000 ms or more:"
     echo "$latest"
     return 1
