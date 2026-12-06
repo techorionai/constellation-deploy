@@ -2149,15 +2149,15 @@ wait_invite_messages() {
 # Check one invite email and save its token. Arguments: the address and the message ID. It checks the sender and
 # the link in the body. It checks that the subject has no token. It appends the token to $key_dir/invite-tokens.
 check_invite_message() {
-  local msg subject text token issuer
+  local msg subject text token link issuer
   issuer="$(envval IDENTITY_ISSUER | tr -d '\r')"
   msg="$(mailpit_get "/api/v1/message/$2")" || { echo "Mailpit gave no message $2"; return 1; }
   subject="$(printf '%s' "$msg" | jq -r '.Subject')"
   text="$(printf '%s' "$msg" | jq -r '[.Text, .HTML] | join("\n")')"
-  token="$(printf '%s' "$text" | grep -oF "$issuer/invite?token=" | head -n 1)" || true
-  [ -n "$token" ] || { echo "the invite email to $1 has no link $issuer/invite?token="; return 1; }
-  token="$(printf '%s' "$text" | grep -oE 'invite\?token=[A-Za-z0-9._~%-]+' | head -n 1 | cut -d= -f2-)"
-  [ -n "$token" ] || { echo "the invite email to $1 has an empty token"; return 1; }
+  link="$(printf '%s' "$text" | grep -oF "$issuer/invite?token=" | head -n 1)" || true
+  [ -n "$link" ] || { echo "the invite email to $1 has no link $issuer/invite?token="; return 1; }
+  token="$(printf '%s' "$text" | grep -oE "${issuer}/invite\?token=[A-Za-z0-9._~%-]{20,}" | head -n 1 | sed 's/^[^=]*=//')" || true
+  [ -n "$token" ] || { echo "the invite email to $1 has no token of 20 or more characters"; return 1; }
   case "$subject" in *"$token"*) echo "the subject of the invite email has the token"; return 1 ;; esac
   printf '%s\n' "$token" >>"$key_dir/invite-tokens"
 }
@@ -2225,7 +2225,7 @@ test_invite_active() {
   [ "$code" = "1" ] || { echo "invite of an active user gave exit code $code"; return 1; }
   [ ! -s "$key_dir/invite-active-out" ] || { echo "invite of an active user wrote to stdout"; return 1; }
   grep -qF 'assign-role' "$key_dir/invite-active-err" || { echo "stderr has no assign-role: $(cat "$key_dir/invite-active-err")"; return 1; }
-  sleep 5
+  sleep 10
   after="$(invite_message_ids "$cli_role_email" | wc -l | tr -d ' ')"
   [ "$before" = "$after" ] || { echo "the invite of an active user sent an email"; return 1; }
 }
@@ -2241,7 +2241,7 @@ test_invite_print_link() {
   out="$(tr -d '\r\n' <"$key_dir/invite-link-out")"
   case "$out" in "$issuer/invite?token="?*) ;; *) echo "invite --print-link wrote a text that is not the link"; return 1 ;; esac
   printf '%s\n' "${out#*token=}" >>"$key_dir/invite-tokens"
-  sleep 5
+  sleep 10
   [ "$(invite_message_ids "$email" | wc -l | tr -d ' ')" = "0" ] || { echo "invite --print-link sent an email"; return 1; }
 }
 

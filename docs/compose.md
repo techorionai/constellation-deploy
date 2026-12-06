@@ -390,11 +390,11 @@ Each row is an error of the command `invite` with exit 1. For each send error, r
 | No active signing key | Identity has not made its first signing key. | Start the service `identity` one time, then run the command again. |
 | Two runs at the same time | Another run made the user first. | Run the command again. The result is `invited again`. |
 | A missing or bad `IDENTITY_EMAIL__*` value | The settings of the email client are wrong. | Change the variable that stderr names in `.env`. Run `docker compose up -d identity`. Run the command again. |
-| `sender_not_allowed` | No sender rule of the app `identity` for the `from` address. | Make the sender rule (see "Before you start"). Run the command again. |
+| `the email service does not allow the sender` (kind `sender_not_allowed`) | No sender rule of the app `identity` for the `from` address. | Make the sender rule (see "Before you start"). Run the command again. |
 | 401 just after a key rotation | The email service loads the new key late. | Wait some minutes. Run the command again. |
 | 403 or another 4xx | The email service refuses the token of the app `identity`. | Examine the logs of the email service and the token. Run the command again. |
 | 503 or no connection | The email service is not available. | Make sure that the email service is `healthy`. Run the command again. |
-| `suppressed` | The address had a bounce or a complaint. | Make sure with the person that the address has no error, or use another address. To delete the address from the suppression list, an operator with the role `email:admin` calls `Suppressions_delete` of the email API (see `docs/api.md` in the repository `constellation-email`). |
+| `the address is on the suppression list of the email service` (kind `suppressed`) | The address had a bounce or a complaint. | Make sure with the person that the address has no error, or use another address. To delete the address from the suppression list, an operator with the role `email:admin` calls `Suppressions_delete` of the email API (see `docs/api.md` in the repository `constellation-email`). |
 
 ## Events service
 
@@ -800,7 +800,7 @@ Open the UI at `http://127.0.0.1:8025` to see each email that the service sent. 
 
 See "Upgrade from v0.10.0 to v0.11.0". The smoke test makes the clients `smoke_email` (role `email:sender`) and `smoke_email_admin` (role `email:admin`). The admin makes a sender rule and a template. The sender sends the template to Mailpit, and the test reads the message from the Mailpit API. Then it examines the audit entry, the 7 event types, the denied cases, the refusal of the inbound read API, the secrets store, and the logs (checks E1 to E16).
 
-The checks 027-S1 to 027-S7 run the commands `assign-role` and `list-roles` of identity and `sender-rules create` and `sender-rules list` of the email service. They examine the output, the repeat of a command, the unknown role, and the invalid value. The check 027-S7 runs `sender-rules create --app pager` two times. Each email CLI call of the smoke test has the flag `--timeout 60s` and an outer limit of 120 seconds. The email image of this release is `0.7.0` and the identity image is `0.13.0`.
+The checks 027-S1 to 027-S7 run the commands `assign-role` and `list-roles` of identity and `sender-rules create` and `sender-rules list` of the email service. They examine the output, the repeat of a command, the unknown role, and the invalid value. The check 027-S7 runs `sender-rules create --app pager` two times. Each email CLI call of the smoke test has the flag `--timeout 60s` and an outer limit of 120 seconds. The checks 068-S1 to 068-S8 run the command `identity invite` and examine the sender rule, the new invite, the email, the role, the second invite, the active user, the option `--print-link`, and the logs for the invite token. The email image of this release is `0.7.0` and the identity image is `0.13.0`.
 
 ### Troubleshooting: an email CLI command does not end
 

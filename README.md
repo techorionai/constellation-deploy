@@ -89,7 +89,7 @@ These steps run the whole platform on one computer with Docker. They are for a t
     docker compose exec identity /identity invite agent@example.com helpdesk:support_agent
     ```
 
-    The roles, the agents, and the errors are in the section "Add users and agents" of `docs/compose.md`.
+    The roles, the agents, and the errors are in the section [Add users and agents](docs/compose.md#add-users-and-agents) of `docs/compose.md`.
 11. Open the URLs in the table below.
 12. Optional: run `bash scripts/smoke-test.sh`. It uses its own Compose project, so it does not change the local data. It needs `jq` and takes some minutes.
 13. Stop the stack with `docker compose -f compose.yaml -f compose.webform.yaml down`. The command `down -v` also removes all data.
