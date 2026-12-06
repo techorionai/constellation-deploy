@@ -110,7 +110,7 @@ services:
     restart: "no"
     entrypoint: ["sh", "/provision/valkey.sh"]
     env_file: *provision-env-file
-    # The list of services that can run EVAL and EVALSHA on their own keys. See docs/compose.md.
+    # The list of services that can run EVAL and EVALSHA on their own keys. See docs/clients.md, section "Provisioning".
     environment:
       VALKEY_SCRIPTING_SERVICES: ${VALKEY_SCRIPTING_SERVICES:-}
       # The consumers and the readers of event streams. An empty value gives the default of provision/valkey.sh.
@@ -214,7 +214,7 @@ services:
       - ./provision:/provision:ro
       - grafana-data:/var/lib/grafana
     # The token file of the pager intake. The entrypoint reads it into PAGER_GRAFANA_TOKEN for the
-    # contact point (see docs/compose.md).
+    # contact point (see docs/pager.md, section "Intake token of Grafana").
     secrets:
       - pager_grafana_token
     depends_on:
@@ -265,14 +265,14 @@ services:
       # CIDR list of the reverse proxies in front of identity. Empty means no proxy.
       IDENTITY_HTTP__TRUSTED_PROXIES: ${IDENTITY_TRUSTED_PROXIES:-}
       # Upstream login. Empty client IDs turn the providers off. The client secrets are in the
-      # identity database (see docs/compose.md), not here.
+      # identity database (see docs/identity.md, section "Upstream login"), not here.
       IDENTITY_IDP__GOOGLE__CLIENT_ID: ${IDENTITY_GOOGLE_CLIENT_ID:-}
       IDENTITY_IDP__GOOGLE__ALLOWED_DOMAINS: ${IDENTITY_GOOGLE_ALLOWED_DOMAINS:-}
       IDENTITY_IDP__MICROSOFT__CLIENT_ID: ${IDENTITY_MICROSOFT_CLIENT_ID:-}
       IDENTITY_IDP__MICROSOFT__TENANT: ${IDENTITY_MICROSOFT_TENANT:-organizations}
       # The name that the browser shows when a user registers a passkey.
       IDENTITY_WEBAUTHN__RP_NAME: ${IDENTITY_WEBAUTHN_RP_NAME:-Constellation}
-      # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/compose.md.
+      # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/audit.md, section "Audit stream retention".
       IDENTITY_RETENTION__AUDIT_STREAM__PERIOD: ${AUDIT_STREAM_RETENTION:-24h}
       # Identity registers its event types with the events service. The URL is required.
       # The services talk to the events service on the internal network with HTTP.
@@ -288,7 +288,7 @@ services:
     secrets:
       - identity_master_key
     volumes:
-      # The long syntax does not make a directory at a missing host path (see docs/compose.md).
+      # The long syntax does not make a directory at a missing host path (see docs/identity.md, section "Master key").
       - type: bind
         source: ${IDENTITY_CLIENTS_PATH:-./secrets/identity-clients.yaml}
         target: /etc/identity/clients.yaml
@@ -342,14 +342,14 @@ services:
       EVENTS_AUTH__ISSUER: ${IDENTITY_ISSUER:?Set IDENTITY_ISSUER in the env file}
       EVENTS_AUTH__JWKS_URL: http://identity:8080/.well-known/jwks.json
       EVENTS_AUTH__ALLOW_INSECURE_HTTP: "true"
-      # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/compose.md.
+      # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/audit.md, section "Audit stream retention".
       EVENTS_RETENTION__AUDIT_STREAM__PERIOD: ${AUDIT_STREAM_RETENTION:-24h}
       # The master key of the secrets store. It wraps the signing secret of each webhook endpoint.
       # The key is the Compose secret events_secrets_master_key. The key ID is not a secret.
       EVENTS_SECRETS__MASTER_KEY_FILE: /run/secrets/events_secrets_master_key
       EVENTS_SECRETS__MASTER_KEY_ID: ${EVENTS_SECRETS_MASTER_KEY_ID:?Set EVENTS_SECRETS_MASTER_KEY_ID in the env file}
       # The address policy of the webhook endpoints. The defaults refuse private targets and HTTP.
-      # No setting allows a metadata address. See docs/compose.md before you change a value.
+      # No setting allows a metadata address. See docs/events.md, section "Webhook address policy" before you change a value.
       EVENTS_WEBHOOKS__ALLOW_PRIVATE_TARGETS: ${EVENTS_WEBHOOKS_ALLOW_PRIVATE_TARGETS:-false}
       EVENTS_WEBHOOKS__ALLOW_INSECURE_HTTP: ${EVENTS_WEBHOOKS_ALLOW_INSECURE_HTTP:-false}
       EVENTS_WEBHOOKS__ALLOWED_TARGET_CIDRS: ${EVENTS_WEBHOOKS_ALLOWED_TARGET_CIDRS:-}
@@ -391,7 +391,7 @@ services:
       AUDIT_DATABASE__URL: postgres://audit:${AUDIT_DB_PASSWORD_URLENCODED:?Set AUDIT_DB_PASSWORD_URLENCODED}@postgres:5432/audit?sslmode=disable
       AUDIT_DATABASE__NAME: audit
       # The pool rule is MaxConns >= 4 + 2 x AUDIT_EXPORT__CONCURRENCY. The default
-      # concurrency is 2, so 8 is the minimum (see docs/compose.md).
+      # concurrency is 2, so 8 is the minimum (see docs/audit.md, section "Audit service").
       AUDIT_DATABASE__MAX_CONNS: "8"
       AUDIT_VALKEY__ADDRESS: valkey:6379
       AUDIT_VALKEY__USERNAME: audit
@@ -452,11 +452,11 @@ services:
       HELPDESK_VALKEY__KEY_PREFIX: helpdesk
       # CIDR list of the reverse proxies in front of the helpdesk. Empty means no proxy.
       HELPDESK_HTTP__TRUSTED_PROXIES: ${HELPDESK_TRUSTED_PROXIES:-}
-      # The public base URL of the helpdesk. The MCP resource URL and the link templates use it. See docs/compose.md.
+      # The public base URL of the helpdesk. The MCP resource URL and the link templates use it. See docs/helpdesk.md, section "Helpdesk UI".
       HELPDESK_PUBLIC_BASE_URL: ${HELPDESK_PUBLIC_BASE_URL:?set HELPDESK_PUBLIC_BASE_URL in .env}
       # Origins that the MCP endpoint accepts. Empty means only requests with no Origin header.
       HELPDESK_MCP__ALLOWED_ORIGINS: ${HELPDESK_MCP_ALLOWED_ORIGINS:-}
-      # The client ID of the public client of the web UI. The clients file of identity must have it. See docs/compose.md.
+      # The client ID of the public client of the web UI. The clients file of identity must have it. See docs/helpdesk.md, section "Helpdesk UI".
       HELPDESK_UI__CLIENT_ID: helpdesk-ui
       # The service client of the helpdesk. The private key is the Compose secret
       # helpdesk_client_key. The key ID and the key path are not secrets.
@@ -478,20 +478,20 @@ services:
       HELPDESK_AUTH__INTROSPECT__ISSUER: ${IDENTITY_ISSUER:?Set IDENTITY_ISSUER in the env file}
       HELPDESK_AUTH__INTROSPECT__URL: http://identity:8080/oauth/introspect
       HELPDESK_AUTH__INTROSPECT__ALLOW_INSECURE_HTTP: "true"
-      # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/compose.md.
+      # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/audit.md, section "Audit stream retention".
       HELPDESK_RETENTION__AUDIT_STREAM__PERIOD: ${AUDIT_STREAM_RETENTION:-24h}
       # The email service client. The helpdesk sends replies with its own token (role email:sender).
       HELPDESK_EMAIL__URL: http://email:8080
       HELPDESK_EMAIL__ALLOW_INSECURE_HTTP: "true"
-      # An email admin must make a sender rule of the app helpdesk for this address. See docs/compose.md.
+      # An email admin must make a sender rule of the app helpdesk for this address. See docs/helpdesk.md, section "Email replies".
       HELPDESK_EMAIL__FROM: ${HELPDESK_EMAIL_FROM:-support@example.com}
       HELPDESK_EMAIL__FROM_NAME: ${HELPDESK_EMAIL_FROM_NAME:-Support}
-      # The support addresses for inbound email. Empty turns inbound email off. See docs/compose.md.
+      # The support addresses for inbound email. Empty turns inbound email off. See docs/helpdesk.md, section "Inbound email in the helpdesk".
       HELPDESK_INBOUND__ADDRESSES: ${HELPDESK_INBOUND_ADDRESSES:-}
       # Empty means the image default (20 and 200).
       HELPDESK_INBOUND__MAX_NEW_TICKETS_PER_SENDER_PER_HOUR: ${HELPDESK_INBOUND_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR:-}
       HELPDESK_INBOUND__MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR: ${HELPDESK_INBOUND_MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR:-}
-      # SLA worker settings. Empty means the image default (30s and 100). See docs/compose.md.
+      # SLA worker settings. Empty means the image default (30s and 100). See docs/helpdesk.md, section "Helpdesk service".
       HELPDESK_SLA__POLL_INTERVAL: ${HELPDESK_SLA_POLL_INTERVAL:-}
       HELPDESK_SLA__BATCH_SIZE: ${HELPDESK_SLA_BATCH_SIZE:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
@@ -559,7 +559,7 @@ services:
       # The default is smtp. No variable of one provider is required here, so docker compose config
       # works for both providers. The email service checks the variables of the selected provider at
       # start and names a missing variable. The SMTP password and the AWS secret key are in the
-      # secrets store, not here (see docs/compose.md).
+      # secrets store, not here (see docs/email.md, section "Master key and SMTP password").
       EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
       EMAIL_SMTP__HOST: ${EMAIL_SMTP_HOST:-}
       EMAIL_SMTP__PORT: ${EMAIL_SMTP_PORT:-587}
@@ -572,7 +572,7 @@ services:
       EMAIL_SMTP__TIMEOUT: ${EMAIL_SMTP_TIMEOUT:-30s}
       # The SES provider. The service reads these variables only when EMAIL_PROVIDER=ses. An empty
       # value gives the image default. An empty access key ID gives the default AWS credential chain.
-      # No AWS credential is in this file (see docs/compose.md).
+      # No AWS credential is in this file (see docs/email.md, section "SES provider").
       EMAIL_SES__REGION: ${EMAIL_SES_REGION:-}
       EMAIL_SES__CONFIGURATION_SET: ${EMAIL_SES_CONFIGURATION_SET:-}
       EMAIL_SES__SNS__TOPIC_ARNS: ${EMAIL_SES_SNS_TOPIC_ARNS:-}
@@ -583,7 +583,7 @@ services:
       # Inbound email. It is off by default (the image default of EMAIL_INBOUND__ENABLED is false).
       # An empty value gives the image default. No variable is required. The SES bucket settings
       # are read only when EMAIL_PROVIDER=ses and inbound is on. Compose does not pass the other
-      # inbound settings, so the image defaults apply (see docs/compose.md).
+      # inbound settings, so the image defaults apply (see docs/email.md, section "Inbound email").
       EMAIL_INBOUND__ENABLED: ${EMAIL_INBOUND_ENABLED:-}
       EMAIL_INBOUND__MAX_MESSAGE_BYTES: ${EMAIL_INBOUND_MAX_MESSAGE_BYTES:-}
       EMAIL_RETENTION__INBOUND_MESSAGES__PERIOD: ${EMAIL_INBOUND_MESSAGES_RETENTION:-}
@@ -594,14 +594,14 @@ services:
       EMAIL_HTTP__TRUSTED_PROXIES: ${EMAIL_TRUSTED_PROXIES:-}
       EMAIL_SECRETS__MASTER_KEY_FILE: /run/secrets/email_secrets_master_key
       EMAIL_SECRETS__MASTER_KEY_ID: ${EMAIL_SECRETS_MASTER_KEY_ID:?Set EMAIL_SECRETS_MASTER_KEY_ID in the env file}
-      # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/compose.md.
+      # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/audit.md, section "Audit stream retention".
       EMAIL_RETENTION__AUDIT_STREAM__PERIOD: ${AUDIT_STREAM_RETENTION:-24h}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     secrets:
       - email_client_key
       - email_secrets_master_key
     # This file publishes no email port, so an SMTP install has no host port for the email service.
-    # The file compose.ses.yaml publishes the port for the SES notification endpoint (see docs/compose.md).
+    # The file compose.ses.yaml publishes the port for the SES notification endpoint (see docs/email.md, section "SES provider").
     # The admin port 9090 stays unpublished.
     healthcheck:
       test: ["CMD", "/email", "healthcheck"]
@@ -662,19 +662,19 @@ services:
       PAGER_AUTH__INTROSPECT__ISSUER: ${IDENTITY_ISSUER:?Set IDENTITY_ISSUER in the env file}
       PAGER_AUTH__INTROSPECT__URL: http://identity:8080/oauth/introspect
       PAGER_AUTH__INTROSPECT__ALLOW_INSECURE_HTTP: "true"
-      # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/compose.md.
+      # Age limit of the audit stream. A longer period than the longest stop of the audit service. See docs/audit.md, section "Audit stream retention".
       PAGER_RETENTION__AUDIT_STREAM__PERIOD: ${AUDIT_STREAM_RETENTION:-24h}
       # The email service client. The pager sends email with its own token (role email:sender).
       PAGER_EMAIL__URL: http://email:8080
       PAGER_EMAIL__ALLOW_INSECURE_HTTP: "true"
-      # An email admin must make a sender rule of the app pager for this address. See docs/compose.md.
+      # An email admin must make a sender rule of the app pager for this address. See docs/pager.md, section "Email channels".
       PAGER_EMAIL__FROM: ${PAGER_EMAIL_FROM:-pager@example.com}
       # The master key of the secrets store. It wraps the URL and the signing secret of each channel.
       # The key is the Compose secret pager_secrets_master_key. The key ID is not a secret.
       PAGER_SECRETS__MASTER_KEY_FILE: /run/secrets/pager_secrets_master_key
       PAGER_SECRETS__MASTER_KEY_ID: ${PAGER_SECRETS_MASTER_KEY_ID:?Set PAGER_SECRETS_MASTER_KEY_ID in the env file}
       # The address policy of the webhook channels. The defaults refuse private targets and HTTP.
-      # No setting allows a metadata address. See docs/compose.md before you change a value.
+      # No setting allows a metadata address. See docs/pager.md, section "Webhook channels" before you change a value.
       PAGER_WEBHOOKS__ALLOW_PRIVATE_TARGETS: ${PAGER_WEBHOOKS_ALLOW_PRIVATE_TARGETS:-false}
       PAGER_WEBHOOKS__ALLOW_INSECURE_HTTP: ${PAGER_WEBHOOKS_ALLOW_INSECURE_HTTP:-false}
       PAGER_WEBHOOKS__ALLOWED_CIDRS: ${PAGER_WEBHOOKS_ALLOWED_CIDRS:-}
@@ -698,7 +698,7 @@ services:
   # One-shot job. It imports the intake token of Grafana into the pager database before the
   # pager and Grafana start. The command is idempotent. It runs the migrations first, so it has
   # the same settings as the pager, because the command loads the full config of the pager. It
-  # uses the environment of the pager and its client key secret (see docs/compose.md).
+  # uses the environment of the pager and its client key secret (see docs/pager.md, section "Intake token of Grafana").
   pager-import-grafana-source:
     <<: *hardened
     image: ghcr.io/techorionai/constellation-pager:0.2.0
@@ -724,7 +724,7 @@ services:
     networks:
       - services
 
-  # The scheduled backup job (see "Backup and restore" in docs/compose.md). The command schedule
+  # The scheduled backup job (see docs/operations.md, section "Backup and restore"). The command schedule
   # makes an encrypted backup of all service databases at BACKUP_CRON (UTC). The role backup can
   # only read data. The volume backup-data keeps BACKUP_KEEP complete sets. The CLI replaces the
   # ${...} forms in config/backup.yaml from the environment of this container. So Compose passes
@@ -825,7 +825,7 @@ networks:
 
 # The master key file of identity, the client keys of the events, audit, helpdesk, email, and pager services, the intake
 # token of Grafana for the pager, and the master key files of the email, events, and pager services.
-# A file keeps its owner and mode (see docs/compose.md).
+# A file keeps its owner and mode (see docs/install.md, section "Install").
 secrets:
   identity_master_key:
     file: ${IDENTITY_MASTER_KEY_FILE:?Set IDENTITY_MASTER_KEY_FILE in the env file}

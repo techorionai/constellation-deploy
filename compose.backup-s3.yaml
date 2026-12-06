@@ -1,7 +1,7 @@
 # Override file for an S3-compatible backup target. It changes only the service backup.
 # Use it to keep the backup sets in a bucket in place of the volume backup-data:
 # docker compose -f compose.yaml -f compose.backup-s3.yaml up -d
-# (see "Backup to S3" in docs/compose.md). The backup sets are encrypted with the age key of BACKUP_AGE_RECIPIENT.
+# (see docs/operations.md, section "Backup to S3"). The backup sets are encrypted with the age key of BACKUP_AGE_RECIPIENT.
 # The access key is in two Compose secret files. It is not in a plain variable. A file keeps its owner and mode.
 # On Linux, run "sudo chown 65532:65532 <file>" and "chmod 0400 <file>" for each key file.
 # For a restore from the bucket, also use compose.backup-restore.yaml and compose.backup-restore-s3.yaml.

@@ -1,6 +1,6 @@
 # Override file for the restore job. It adds the service backup-restore. Use it only for a restore:
 # docker compose -f compose.yaml -f compose.backup-restore.yaml run --rm backup-restore --all --terminate-connections
-# (see "Restore" in docs/compose.md). The arguments after the service name go to the command restore.
+# (see docs/operations.md, section "Restore"). The arguments after the service name go to the command restore.
 # The restore needs the admin role of PostgreSQL, so the service is not in compose.yaml.
 # The identity file is a Compose secret. It keeps the owner and the mode of the host file.
 # On Linux, run "sudo chown 65532:65532 <file>" and "chmod 0400 <file>" first. Delete the file after the restore.

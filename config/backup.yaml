@@ -1,4 +1,4 @@
-# Config of the backup CLI (constellation-backup). See "Backup and restore" in docs/compose.md.
+# Config of the backup CLI (constellation-backup). See docs/operations.md, section "Backup and restore".
 # The CLI replaces ${NAME} and ${NAME:-default} with the value of the environment variable of
 # the container before it reads the YAML. It does not replace them in passwordFile and passwordEnv.
 # The password stays in the environment variable BACKUP_DB_PASSWORD.

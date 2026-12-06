@@ -11,6 +11,8 @@
 #
 # The case "script-crlf" has no shell file in Git. The script writes one with CRLF line
 # endings into the temporary copy. A CRLF shell file in Git would stop the shell lint.
+# The printf texts and the awk programs of the Markdown checks have backticks and dollar signs in single quotes.
+# shellcheck disable=SC2016
 set -u
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -614,19 +616,311 @@ printf '%s\n' "$readme" | grep -A3 'keygen --out /out/backup.agekey' | grep -qF 
 # Plan 035 U7: the notes in README.md.
 u035_ok=1
 printf '%s\n' "$readme" | grep -qi 'up to 15 minutes' || { echo "FAIL: 035-U7: step 6 has no Grafana note"; u035_ok=0; }
-printf '%s\n' "$readme" | grep -qF 'docs/compose.md#troubleshooting-provision-postgres-gives-password-authentication-failed' || { echo "FAIL: 035-U7: step 6 has no troubleshooting link"; u035_ok=0; }
+printf '%s\n' "$readme" | grep -qF 'docs/operations.md#troubleshooting-provision-postgres-gives-password-authentication-failed' || { echo "FAIL: 035-U7: step 6 has no troubleshooting link"; u035_ok=0; }
 [ "$(printf '%s\n' "$readme" | grep -c 'SMOKE_UP_TIMEOUT')" -ge 2 ] || { echo "FAIL: 035-U7: README.md names SMOKE_UP_TIMEOUT fewer than 2 times"; u035_ok=0; }
 # shellcheck disable=SC2016
 printf '%s\n' "$readme" | grep -qF '`.gitattributes` sets LF' || { echo "FAIL: 035-U7: Windows notes have no LF rule"; u035_ok=0; }
 [ "$u035_ok" -eq 1 ] && echo "ok: 035-U7: README.md notes" || failed=1
 
-# Plan 035 U8: docs/compose.md has the troubleshooting section and the Git Bash key pair form.
+# Plan 035 U8: docs/operations.md has the troubleshooting section and the Git Bash key pair form.
 u035_ok=1
-compose_doc="$(tr -d '\r' < "$repo_root/docs/compose.md")"
+compose_doc="$(tr -d '\r' < "$repo_root/docs/operations.md")"
 # shellcheck disable=SC2016
 printf '%s\n' "$compose_doc" | grep -qF '### Troubleshooting: `provision-postgres` gives `password authentication failed`' || { echo "FAIL: 035-U8: no troubleshooting heading"; u035_ok=0; }
 printf '%s\n' "$compose_doc" | awk '/^### Make the key pair/ {on = 1; next} /^### / {on = 0} on {print}' | grep -qF 'MSYS_NO_PATHCONV=1 docker run' || { echo "FAIL: 035-U8: Make the key pair has no Git Bash form"; u035_ok=0; }
-[ "$u035_ok" -eq 1 ] && echo "ok: 035-U8: docs/compose.md troubleshooting and key pair form" || failed=1
+[ "$u035_ok" -eq 1 ] && echo "ok: 035-U8: docs/operations.md troubleshooting and key pair form" || failed=1
+
+# Plan 036: checks of the Markdown pages.
+# slug_awk is the GitHub rule for the anchor of a heading: lower case, delete each character that
+# is not a letter, a digit, a space, a hyphen, or an underscore, and change each space to a hyphen.
+# A second heading with the same slug gets -1, a third gets -2, and so on.
+# The rule keeps non-ASCII letters, as GitHub does. It deletes only ASCII punctuation.
+# It changes only ASCII capital letters to lower case, because tolower is not safe for UTF-8 bytes
+# in each locale. A heading with a non-ASCII capital letter gets a wrong slug.
+# Limits of the link parser: it reads only inline links, [text](target). It does not read
+# reference-style links, <...> targets, or targets that contain a closing parenthesis.
+# Markup in a heading, for example a link, is part of the slug text. A page that uses one of
+# these forms is not checked.
+
+# md_links <root> <toc>: 036-U1 and 036-U2. It examines README.md and docs/*.md in <root>.
+# <toc> is 1 to also check the "## Contents" section of each page in docs/ except compose.md.
+md_links() {
+  (
+    cd "$1" || exit 1
+    files=()
+    [ -f README.md ] && files+=(README.md)
+    for f in docs/*.md; do [ -f "$f" ] && files+=("$f"); done
+    awk -v toc="$2" '
+      function slug(h,   t, k) {
+        t = h
+        for (k = 1; k <= 26; k++) gsub(substr("ABCDEFGHIJKLMNOPQRSTUVWXYZ", k, 1), substr("abcdefghijklmnopqrstuvwxyz", k, 1), t)
+        gsub(/[]!"#$%&\047()*+,.\/:;<=>?@[\^`{|}~]/, "", t)
+        gsub(/ /, "-", t)
+        return t
+      }
+      function norm(p,   n, parts, i, out, k) {
+        n = split(p, parts, "/")
+        k = 0
+        for (i = 1; i <= n; i++) {
+          if (parts[i] == "." || parts[i] == "") continue
+          if (parts[i] == "..") { k--; continue }
+          out[++k] = parts[i]
+        }
+        p = ""
+        for (i = 1; i <= k; i++) p = p (i > 1 ? "/" : "") out[i]
+        return p
+      }
+      function exists(p) {
+        if (!(p in seen)) seen[p] = (system("[ -e \"" p "\" ]") == 0)
+        return seen[p]
+      }
+      { sub(/\r$/, "") }
+      FNR == 1 { fence = 0; incontents = 0; nfile++; files[nfile] = FILENAME }
+      /^[ \t]*```/ { fence = !fence; next }
+      fence { next }
+      /^#+[ \t]/ {
+        h = $0
+        match(h, /^#+/)
+        lvl = RLENGTH
+        sub(/^#+[ \t]+/, "", h)
+        sub(/[ \t]+$/, "", h)
+        s = slug(h)
+        c = cnt[FILENAME SUBSEP s]++
+        a = (c == 0) ? s : s "-" c
+        anchor[FILENAME SUBSEP a] = 1
+        incontents = (lvl == 2 && h == "Contents")
+        if (lvl == 2) { nh2[FILENAME]++; if (nh2[FILENAME] == 1) first2[FILENAME] = h }
+        if ((lvl == 2 || lvl == 3) && h != "Contents") { nhead[FILENAME]++; hs[FILENAME, nhead[FILENAME]] = a; ht[FILENAME, nhead[FILENAME]] = h }
+        next
+      }
+      {
+        line = $0
+        gsub(/`[^`]*`/, "", line)
+        while (match(line, /\]\([^)]*\)/)) {
+          tgt = substr(line, RSTART + 2, RLENGTH - 3)
+          line = substr(line, RSTART + RLENGTH)
+          if (tgt ~ /^(https?:|mailto:)/) continue
+          nl++
+          lf[nl] = FILENAME; ll[nl] = FNR; lt[nl] = tgt
+          if (incontents && tgt ~ /^#/) toclink[FILENAME SUBSEP substr(tgt, 2)] = 1
+        }
+      }
+      END {
+        bad = 0
+        for (i = 1; i <= nl; i++) {
+          tgt = lt[i]; p = tgt; an = ""
+          k = index(tgt, "#")
+          if (k > 0) { p = substr(tgt, 1, k - 1); an = substr(tgt, k + 1) }
+          if (p == "") target = lf[i]
+          else {
+            d = lf[i]
+            if (sub(/\/[^\/]*$/, "", d) == 0) d = ""
+            target = norm((d == "" ? "" : d "/") p)
+          }
+          if (!exists(target)) { print "FAIL: 036-U1: " lf[i] ":" ll[i] ": the file does not exist: " tgt; bad = 1; continue }
+          if (an != "" && target ~ /\.md$/) {
+            if (!((target SUBSEP an) in anchor)) { print "FAIL: 036-U1: " lf[i] ":" ll[i] ": no heading has the anchor: " tgt; bad = 1 }
+          }
+        }
+        if (toc == 1) {
+          for (i = 1; i <= nfile; i++) {
+            f = files[i]
+            if (f !~ /^docs\// || f == "docs/compose.md") continue
+            if (first2[f] != "Contents") { print "FAIL: 036-U2: " f ": the first ## heading is not Contents"; bad = 1 }
+            for (j = 1; j <= nhead[f]; j++)
+              if (!((f SUBSEP hs[f, j]) in toclink)) { print "FAIL: 036-U2: " f ": Contents has no link to: " ht[f, j]; bad = 1 }
+          }
+        }
+        exit bad
+      }
+    ' "${files[@]}"
+  )
+}
+
+# md_upgrade_order <file>: 036-U11.
+md_upgrade_order() {
+  tr -d '\r' < "$1" | awk '
+    function ver(v,   a) { split(v, a, "."); return a[1] * 1000000 + a[2] * 1000 + a[3] }
+    /^[ \t]*```/ { fence = !fence; next }
+    fence { next }
+    /^## / {
+      h = substr($0, 4)
+      if (prev == "Upgrade from v0.17.x to v0.18.0" && h != "Upgrade to the helpdesk UI") { print "FAIL: 036-U11: the helpdesk UI section is not after Upgrade from v0.17.x to v0.18.0"; bad = 1 }
+      if (h == "Upgrade to the helpdesk UI") {
+        if (prev != "Upgrade from v0.17.x to v0.18.0") { print "FAIL: 036-U11: the helpdesk UI section is not after Upgrade from v0.17.x to v0.18.0"; bad = 1 }
+        t = ver("0.17.0")
+      } else if (h ~ /^Upgrade from .* to v[0-9]+\.[0-9]+\.[0-9]+$/) {
+        t = h; sub(/^.* to v/, "", t); t = ver(t)
+      } else { prev = h; next }
+      if (seen && t >= last) { print "FAIL: 036-U11: not in descending order at: " h; bad = 1 }
+      seen = 1; last = t; prev = h
+    }
+    END { exit bad }
+  '
+}
+
+# md_section_links <root>: 036-U12. A quoted name after see, See, in, of, or section that is a heading
+# of a different page needs a link to that page on the same line.
+md_section_links() {
+  (
+    cd "$1" || exit 1
+    files=()
+    for f in docs/*.md; do [ -f "$f" ] && files+=("$f"); done
+    awk '
+      { sub(/\r$/, "") }
+      /^[ \t]*```/ { fence = !fence; next }
+      fence { next }
+      /^#+[ \t]/ { h = $0; sub(/^#+[ \t]+/, "", h); page[h] = FILENAME; next }
+      { n++; lf[n] = FILENAME; ll[n] = FNR; tx[n] = $0 }
+      END {
+        bad = 0
+        for (i = 1; i <= n; i++) {
+          s = tx[i]
+          while (match(s, /(^|[^A-Za-z])(see|See|in|of|section) "[^"]*"/)) {
+            m = substr(s, RSTART, RLENGTH)
+            s = substr(s, RSTART + RLENGTH)
+            q = m; sub(/^[^"]*"/, "", q); sub(/"$/, "", q)
+            if ((q in page) && page[q] != lf[i]) {
+              pg = page[q]; sub(/^docs\//, "", pg)
+              if (index(tx[i], "](" pg "#") == 0) { print "FAIL: 036-U12: " lf[i] ":" ll[i] ": no link to " pg " for the section: " q; bad = 1 }
+            }
+          }
+        }
+        exit bad
+      }
+    ' "${files[@]}"
+  )
+}
+
+# Plan 036 U1: the links and the anchors are valid. Each error case makes the check fail.
+u036_ok=1
+md_links "$repo_root" 0 || u036_ok=0
+fx="$(mktemp -d)"
+tmp="$fx"
+mkdir -p "$fx/ok/docs"
+printf '# Title\n\nSee [a](docs/a.md#same-1), [b](docs/a.md#code-title), [c](docs/a.md#café), and [d](docs/).\n\n```sh\n# Hidden\n[x](missing.md)\n```\n' > "$fx/ok/README.md"
+printf '# A\n\n## Same\n\n## Same\n\n## Code `title`\n\n## Café\n\n[back](../README.md#title)\n' > "$fx/ok/docs/a.md"
+md_links "$fx/ok" 0 > /dev/null || { echo "FAIL: 036-U1: the valid fixture fails"; u036_ok=0; }
+i=0
+for bad_link in 'docs/missing.md' 'docs/a.md#nothing' 'docs/a.md#same-2' 'docs/a.md#hidden'; do
+  i=$((i + 1))
+  mkdir -p "$fx/bad$i/docs"
+  printf '# Title\n\n[x](%s)\n' "$bad_link" > "$fx/bad$i/README.md"
+  printf '# A\n\n## Same\n\n## Same\n\n```sh\n# Hidden\n```\n' > "$fx/bad$i/docs/a.md"
+  out="$(md_links "$fx/bad$i" 0)" && { echo "FAIL: 036-U1: no failure for the link: $bad_link"; u036_ok=0; }
+  printf '%s\n' "$out" | grep -q 'FAIL' || { echo "FAIL: 036-U1: no FAIL line for the link: $bad_link"; u036_ok=0; }
+done
+rm -rf "$fx"
+tmp=""
+[ "$u036_ok" -eq 1 ] && echo "ok: 036-U1: the links and the anchors are valid" || failed=1
+
+# Plan 036 U2: each page has Contents with a link to each ## and ### heading. A fixture with a missing link fails.
+u036_ok=1
+md_links "$repo_root" 1 > /dev/null || { md_links "$repo_root" 1; u036_ok=0; }
+fx="$(mktemp -d)"
+tmp="$fx"
+mkdir -p "$fx/docs"
+printf '# A\n\n## Contents\n\n- [One](#one)\n\n## One\n\n## Two\n' > "$fx/docs/a.md"
+out="$(md_links "$fx" 1)" && { echo "FAIL: 036-U2: no failure for a missing contents link"; u036_ok=0; }
+printf '%s\n' "$out" | grep -q 'FAIL: 036-U2' || { echo "FAIL: 036-U2: no FAIL line for a missing contents link"; u036_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u036_ok" -eq 1 ] && echo "ok: 036-U2: each page has Contents with all links" || failed=1
+
+# Plan 036 U3: no COMPOSE_FILE with a colon between two file names.
+u036_ok=1
+if grep -nE 'COMPOSE_FILE=[A-Za-z0-9_./-]+\.ya?ml:' "$repo_root/README.md" "$repo_root"/docs/*.md "$repo_root/.env.example" "$repo_root"/compose*.yaml; then
+  echo "FAIL: 036-U3: COMPOSE_FILE has a colon between two file names"; u036_ok=0
+fi
+[ "$u036_ok" -eq 1 ] && echo "ok: 036-U3: no COMPOSE_FILE with a colon" || failed=1
+
+# Plan 036 U4: each page that a comment names exists. No comment points into the index page.
+u036_ok=1
+while IFS= read -r page; do
+  [ -f "$repo_root/$page" ] || { echo "FAIL: 036-U4: a comment names a page that does not exist: $page"; u036_ok=0; }
+done < <(cd "$repo_root" && grep -rhoE 'docs/[A-Za-z0-9_-]+\.md' README.md .env.example compose*.yaml config scripts | sort -u)
+if (cd "$repo_root" && grep -rn 'docs/compose\.md' .env.example compose*.yaml config scripts); then
+  echo "FAIL: 036-U4: a comment names docs/compose.md"; u036_ok=0
+fi
+# readme_names_section <file>: succeeds if a line has docs/compose.md and a quoted name.
+readme_names_section() {
+  tr -d '\r' < "$1" | grep -nE 'docs/compose\.md.*"[^"]+"|"[^"]+".*docs/compose\.md'
+}
+if readme_names_section "$repo_root/README.md"; then
+  echo "FAIL: 036-U4: README.md names docs/compose.md with a section name"; u036_ok=0
+fi
+fx="$(mktemp -d)"
+tmp="$fx"
+for bad_line in 'See the "Backup" section in docs/compose.md.' 'In docs/compose.md, see "upgrade steps".' 'The "Section" is in docs/compose.md.'; do
+  printf '%s\n' "$bad_line" > "$fx/README.md"
+  readme_names_section "$fx/README.md" > /dev/null || { echo "FAIL: 036-U4: no failure for the line: $bad_line"; u036_ok=0; }
+done
+printf 'See the [Docker Compose docs](docs/compose.md).\n' > "$fx/README.md"
+readme_names_section "$fx/README.md" > /dev/null && { echo "FAIL: 036-U4: a line with no section name fails"; u036_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u036_ok" -eq 1 ] && echo "ok: 036-U4: the pages that comments name exist" || failed=1
+
+# Plan 036 U5: the index page has a link to each other page.
+u036_ok=1
+for page in "$repo_root"/docs/*.md; do
+  base="$(basename "$page")"
+  [ "$base" = "compose.md" ] && continue
+  tr -d '\r' < "$repo_root/docs/compose.md" | grep -qF "]($base" || { echo "FAIL: 036-U5: docs/compose.md has no link to $base"; u036_ok=0; }
+done
+[ "$u036_ok" -eq 1 ] && echo "ok: 036-U5: the index page links to each page" || failed=1
+
+# Plan 036 U11: the upgrade sections are in order. A fixture with the wrong order fails.
+u036_ok=1
+md_upgrade_order "$repo_root/docs/upgrades.md" || u036_ok=0
+fx="$(mktemp -d)"
+tmp="$fx"
+printf '## Upgrade\n\n## Upgrade from v0.9.0 to v0.10.0\n\n## Upgrade from v0.8.0 to v0.9.0\n\n## Upgrade from v0.10.0 to v0.11.0\n' > "$fx/up.md"
+out="$(md_upgrade_order "$fx/up.md")" && { echo "FAIL: 036-U11: no failure for sections in the wrong order"; u036_ok=0; }
+printf '%s\n' "$out" | grep -q 'FAIL: 036-U11' || { echo "FAIL: 036-U11: no FAIL line for the wrong order"; u036_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u036_ok" -eq 1 ] && echo "ok: 036-U11: the upgrade sections are in order" || failed=1
+
+# Plan 036 U12: a section reference to a different page has a link.
+u036_ok=1
+md_section_links "$repo_root" || u036_ok=0
+fx="$(mktemp -d)"
+tmp="$fx"
+mkdir -p "$fx/docs"
+printf '# A\n\n## Contents\n\nSee "Beta" for more.\n' > "$fx/docs/a.md"
+printf '# B\n\n## Beta\n' > "$fx/docs/b.md"
+out="$(md_section_links "$fx")" && { echo "FAIL: 036-U12: no failure for a reference with no link"; u036_ok=0; }
+printf '%s\n' "$out" | grep -q 'FAIL: 036-U12' || { echo "FAIL: 036-U12: no FAIL line for a reference with no link"; u036_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u036_ok" -eq 1 ] && echo "ok: 036-U12: each cross-page section reference has a link" || failed=1
+
+# Plan 036 U13: the step reference, the links with a tag, and the names of other repositories.
+u036_ok=1
+# shellcheck disable=SC2016
+if grep -nF '"Add a service", step 5' "$repo_root"/docs/*.md; then
+  echo "FAIL: 036-U13: a page has the old step 5 reference"; u036_ok=0
+fi
+tr -d '\r' < "$repo_root/docs/operations.md" | grep -qF 'clients.md#add-a-service' || { echo "FAIL: 036-U13: operations.md has no link to clients.md#add-a-service"; u036_ok=0; }
+tr -d '\r' < "$repo_root/docs/operations.md" | grep -qF 'step 6' || { echo "FAIL: 036-U13: operations.md has no text step 6"; u036_ok=0; }
+if grep -nE 'github\.com/techorionai/[^/ )]+/(blob|tree)/main/' "$repo_root/README.md" "$repo_root"/docs/*.md; then
+  echo "FAIL: 036-U13: a link points to the branch main"; u036_ok=0
+fi
+for f in "$repo_root/README.md" "$repo_root"/docs/*.md; do
+  tr -d '\r' < "$f" | awk '
+    /^[ \t]*```/ { fence = !fence; next }
+    fence { next }
+    {
+      line = $0
+      gsub(/\[[^]]*\]\([^)]*\)/, "", line)
+      gsub(/ghcr\.io\/techorionai\/constellation-[a-z-]+/, "", line)
+      if (line ~ /techorionai\/constellation-/) { print FILENAME ":" FNR ": " line; bad = 1 }
+    }
+    END { exit bad }
+  ' || { echo "FAIL: 036-U13: $f names a repository with no link"; u036_ok=0; }
+done
+[ "$u036_ok" -eq 1 ] && echo "ok: 036-U13: step reference and repository links" || failed=1
 
 if [ "$failed" -ne 0 ]; then
   exit 1
