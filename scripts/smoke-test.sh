@@ -2116,6 +2116,148 @@ test_cli_sender_rule_pager() {
   grep -qxF "$first pager address $pager_value" "$key_dir/cli-out" || { echo "pager list gave: $(cat "$key_dir/cli-out")"; return 1; }
 }
 
+# Checks of plan 034 (test IDs 068-S1 to 068-S8): the command "identity invite" sends the invite email through the
+# email service. They run after 027-S7 and use the user $cli_role_email of 027-S1. The invite token is a
+# credential, so the checks write it only to files in $key_dir and never to the output.
+# The sender address of the invite emails. The smoke env file sets it. The default of compose.yaml is the same.
+identity_from() {
+  local from
+  from="$(envval IDENTITY_EMAIL_FROM | tr -d '\r')"
+  printf '%s' "${from:-no-reply@example.com}"
+}
+
+# The IDs of the Mailpit messages to an address from the invite sender. Argument: the address.
+invite_message_ids() {
+  mailpit_get /api/v1/messages | jq -r --arg to "$1" --arg from "$(identity_from)" \
+    '.messages[]? | select((any(.To[]?; .Address == $to)) and .From.Address == $from) | .ID' 2>/dev/null
+}
+
+# Wait up to 120 s until Mailpit has the number of messages to an address. Arguments: the address and the number.
+wait_invite_messages() {
+  local end
+  end=$((SECONDS + 120))
+  until [ "$(invite_message_ids "$1" | wc -l | tr -d ' ')" = "$2" ]; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "Mailpit has not $2 invite email(s) to $1 in 120 seconds"
+      dc logs --tail 20 identity email
+      return 1
+    fi
+    sleep 2
+  done
+}
+
+# Check one invite email and save its token. Arguments: the address and the message ID. It checks the sender and
+# the link in the body. It checks that the subject has no token. It appends the token to $key_dir/invite-tokens.
+check_invite_message() {
+  local msg subject text token issuer
+  issuer="$(envval IDENTITY_ISSUER | tr -d '\r')"
+  msg="$(mailpit_get "/api/v1/message/$2")" || { echo "Mailpit gave no message $2"; return 1; }
+  subject="$(printf '%s' "$msg" | jq -r '.Subject')"
+  text="$(printf '%s' "$msg" | jq -r '[.Text, .HTML] | join("\n")')"
+  token="$(printf '%s' "$text" | grep -oF "$issuer/invite?token=" | head -n 1)" || true
+  [ -n "$token" ] || { echo "the invite email to $1 has no link $issuer/invite?token="; return 1; }
+  token="$(printf '%s' "$text" | grep -oE 'invite\?token=[A-Za-z0-9._~%-]+' | head -n 1 | cut -d= -f2-)"
+  [ -n "$token" ] || { echo "the invite email to $1 has an empty token"; return 1; }
+  case "$subject" in *"$token"*) echo "the subject of the invite email has the token"; return 1 ;; esac
+  printf '%s\n' "$token" >>"$key_dir/invite-tokens"
+}
+
+# 068-S1: the email admin makes the sender rule of the app identity. The output is created or exists.
+test_invite_sender_rule() {
+  email_cli sender-rules create --timeout 60s --app identity --kind address --value "$(identity_from)" ||
+    { echo "create failed: $(cat "$key_dir/cli-out" "$key_dir/cli-err")"; return 1; }
+  grep -qE '^(created|exists) ' "$key_dir/cli-out" || { echo "create gave: $(cat "$key_dir/cli-out")"; return 1; }
+}
+
+# 068-S2: invite gives exit 0 and the output invited. The stdout and stderr go to files.
+test_invite_new() {
+  local invite_email
+  invite_email="smoke-invite-$(random_hex 6)@example.com"
+  printf '%s' "$invite_email" >"$key_dir/invite-email"
+  : >"$key_dir/invite-tokens"
+  dc exec -T identity /identity invite "$invite_email" helpdesk:support_agent >"$key_dir/invite-out" 2>"$key_dir/invite-err" ||
+    { echo "invite failed with exit code $?: $(cat "$key_dir/invite-err")"; return 1; }
+  [ "$(cat "$key_dir/invite-out")" = "invited" ] || { echo "invite gave '$(cat "$key_dir/invite-out")', not 'invited'"; return 1; }
+}
+
+# 068-S3: Mailpit has one email to the address from the invite sender. The body has the invite link.
+test_invite_email() {
+  local email id
+  require_jq || return 1
+  email="$(cat "$key_dir/invite-email" 2>/dev/null)"
+  [ -n "$email" ] || { echo "no address from 068-S2"; return 1; }
+  wait_invite_messages "$email" 1 || return 1
+  id="$(invite_message_ids "$email" | head -n 1)"
+  check_invite_message "$email" "$id"
+}
+
+# 068-S4: list-roles for the invited user has the role helpdesk:support_agent.
+test_invite_role() {
+  local email out
+  email="$(cat "$key_dir/invite-email" 2>/dev/null)"
+  [ -n "$email" ] || { echo "no address from 068-S2"; return 1; }
+  out="$(dc exec -T identity /identity list-roles "$email" 2>/dev/null)" || { echo "list-roles failed"; return 1; }
+  printf '%s\n' "$out" | grep -q '^helpdesk:support_agent' || { echo "list-roles gave: $out"; return 1; }
+}
+
+# 068-S5: a second invite gives exit 0 and the output invited again. A second email arrives. The stdout and stderr
+# go to the same files, so 068-S8 searches both runs.
+test_invite_again() {
+  local email id first
+  email="$(cat "$key_dir/invite-email" 2>/dev/null)"
+  [ -n "$email" ] || { echo "no address from 068-S2"; return 1; }
+  first="$(invite_message_ids "$email" | head -n 1)"
+  dc exec -T identity /identity invite "$email" helpdesk:support_agent >>"$key_dir/invite-out" 2>>"$key_dir/invite-err" ||
+    { echo "the second invite failed with exit code $?: $(cat "$key_dir/invite-err")"; return 1; }
+  [ "$(tail -n 1 "$key_dir/invite-out")" = "invited again" ] ||
+    { echo "the second invite gave '$(tail -n 1 "$key_dir/invite-out")', not 'invited again'"; return 1; }
+  wait_invite_messages "$email" 2 || return 1
+  id="$(invite_message_ids "$email" | grep -vxF "$first" | head -n 1)"
+  [ -n "$id" ] || { echo "no new invite email"; return 1; }
+  check_invite_message "$email" "$id"
+}
+
+# 068-S6: invite for the active user of 027-S1 gives exit 1, no stdout, and stderr with assign-role. No email.
+test_invite_active() {
+  local code=0 before after
+  before="$(invite_message_ids "$cli_role_email" | wc -l | tr -d ' ')"
+  dc exec -T identity /identity invite "$cli_role_email" helpdesk:support_agent >"$key_dir/invite-active-out" 2>"$key_dir/invite-active-err" || code=$?
+  [ "$code" = "1" ] || { echo "invite of an active user gave exit code $code"; return 1; }
+  [ ! -s "$key_dir/invite-active-out" ] || { echo "invite of an active user wrote to stdout"; return 1; }
+  grep -qF 'assign-role' "$key_dir/invite-active-err" || { echo "stderr has no assign-role: $(cat "$key_dir/invite-active-err")"; return 1; }
+  sleep 5
+  after="$(invite_message_ids "$cli_role_email" | wc -l | tr -d ' ')"
+  [ "$before" = "$after" ] || { echo "the invite of an active user sent an email"; return 1; }
+}
+
+# 068-S7: invite --print-link gives exit 0 and only the link on stdout. No email.
+test_invite_print_link() {
+  local email out issuer
+  issuer="$(envval IDENTITY_ISSUER | tr -d '\r')"
+  email="smoke-link-$(random_hex 6)@example.com"
+  dc exec -T identity /identity invite --print-link "$email" helpdesk:support_agent >"$key_dir/invite-link-out" 2>"$key_dir/invite-link-err" ||
+    { echo "invite --print-link failed with exit code $?: $(cat "$key_dir/invite-link-err")"; return 1; }
+  [ "$(wc -l <"$key_dir/invite-link-out" | tr -d ' ')" -le 1 ] || { echo "invite --print-link wrote more than one line"; return 1; }
+  out="$(tr -d '\r\n' <"$key_dir/invite-link-out")"
+  case "$out" in "$issuer/invite?token="?*) ;; *) echo "invite --print-link wrote a text that is not the link"; return 1 ;; esac
+  printf '%s\n' "${out#*token=}" >>"$key_dir/invite-tokens"
+  sleep 5
+  [ "$(invite_message_ids "$email" | wc -l | tr -d ' ')" = "0" ] || { echo "invite --print-link sent an email"; return 1; }
+}
+
+# 068-S8: no invite token is in the stderr of the invite runs, in the stdout of 068-S2 and 068-S5, or in the logs
+# of identity and email. The stdout of 068-S7 is the link, so the check does not search it. The command
+# "docker compose exec" gives the log of the command on its own stderr, so the captured files are necessary.
+test_invite_no_token_in_logs() {
+  local f
+  [ "$(grep -c . "$key_dir/invite-tokens" 2>/dev/null)" -ge 3 ] || { echo "the token file has less than 3 tokens"; return 1; }
+  for f in "$key_dir/invite-err" "$key_dir/invite-out" "$key_dir/invite-active-err" "$key_dir/invite-link-err"; do
+    ! grep -qF -f "$key_dir/invite-tokens" "$f" || { echo "an invite token is in $(basename "$f")"; return 1; }
+  done
+  ! dc logs --no-color identity | grep -qF -f "$key_dir/invite-tokens" || { echo "an invite token is in the identity log"; return 1; }
+  ! dc logs --no-color email | grep -qF -f "$key_dir/invite-tokens" || { echo "an invite token is in the email log"; return 1; }
+}
+
 # 049-S5: a token with the scope helpdesk:ticket:write only cannot reply. The result is 403 insufficient_scope,
 # and the audit database has one new denied entry of the action helpdesk:ticket:reply.
 test_helpdesk_reply_denied() {
@@ -3871,6 +4013,14 @@ run_check "027-S4: sender-rules list has the new rule" test_cli_sender_rule_list
 run_check "027-S5: assign-role with an unknown role gives exit 1 and the manifest text" test_cli_unknown_role
 run_check "027-S6: sender-rules create with an invalid value gives exit 1" test_cli_sender_rule_invalid
 run_check "027-S7: sender-rules create with --app pager gives created, then exists" test_cli_sender_rule_pager
+run_check "068-S1: sender rule of the app identity for the invite sender" test_invite_sender_rule
+run_check "068-S2: invite gives invited" test_invite_new
+run_check "068-S3: the invite email is in Mailpit with the link" test_invite_email
+run_check "068-S4: the invited user has the role helpdesk:support_agent" test_invite_role
+run_check "068-S5: a second invite gives invited again and a second email" test_invite_again
+run_check "068-S6: invite of an active user gives exit 1 and no email" test_invite_active
+run_check "068-S7: invite --print-link gives only the link and no email" test_invite_print_link
+run_check "068-S8: no invite token in the logs or in the command output" test_invite_no_token_in_logs
 run_check "049-S5: a reply with no helpdesk:ticket:reply gives 403 and a denied entry" test_helpdesk_reply_denied
 run_check "049-S3: an inbound event with an unknown ID gives the outcome expired" test_helpdesk_inbound_event
 run_check "UI1: helpdesk serves the UI with the security headers" test_ui_root
