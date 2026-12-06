@@ -584,6 +584,10 @@ for value in abc 0 -5 09 ""; do
   fi
 done
 [ -e "$tmp/docker-calls" ] && { echo "FAIL: 035-U5: the smoke test ran docker with a bad value"; u035_ok=0; }
+# A valid value passes the check. The script then reaches the first docker call, which fails here.
+u035_out="$(cd "$repo_root" && PATH="$tmp:$PATH" SMOKE_UP_TIMEOUT=5 bash scripts/smoke-test.sh 2>&1)"
+printf '%s\n' "$u035_out" | grep -qF 'SMOKE_UP_TIMEOUT must be' && { echo "FAIL: 035-U5: the valid value 5 gave the limit error"; u035_ok=0; }
+[ -e "$tmp/docker-calls" ] || { echo "FAIL: 035-U5: the valid value 5 did not reach docker"; u035_ok=0; }
 [ "$u035_ok" -eq 1 ] && echo "ok: 035-U5: a bad SMOKE_UP_TIMEOUT stops the smoke test with no docker call" || failed=1
 rm -rf "$tmp"
 tmp=""
@@ -597,6 +601,8 @@ for text in 'MSYS_NO_PATHCONV=1 docker compose exec identity /identity setup-lin
   'MSYS_NO_PATHCONV=1 docker compose exec identity /identity invite ' \
   'MSYS_NO_PATHCONV=1 docker run --rm --user "$(id -u)" -v "$(cygpath -m "$PWD")/backup-keys:/out"'; do
   printf '%s\n' "$readme" | grep -qF "$text" || { echo "FAIL: 035-U6: README.md has no line with: $text"; u035_ok=0; }
+  # The label is in the 4 lines before the command: label, empty line, fence, command.
+  printf '%s\n' "$readme" | grep -B4 -F "$text" | grep -qF 'Git Bash on Windows' || { echo "FAIL: 035-U6: no Git Bash label before: $text"; u035_ok=0; }
 done
 # The secrets block has no keygen. The label follows the normal key pair block directly.
 printf '%s\n' "$readme" | awk '/openssl rand -base64 48 > secrets\/helpdesk-webform-key/ {on = 1} on && /^   ```$/ {exit} on {print}' | grep -q 'keygen' \

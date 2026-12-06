@@ -149,7 +149,7 @@ Windows notes:
 
 - Use `localhost`, not `127.0.0.1`, for identity and the helpdesk. The login redirect and passkeys need the same host as `IDENTITY_ISSUER` and `HELPDESK_PUBLIC_BASE_URL`.
 - Git Bash changes an argument that starts with `/`. The Git Bash blocks of the steps have `MSYS_NO_PATHCONV=1`. Put it also before other `docker compose exec identity /identity ...` commands, for example in `docs/compose.md`.
-- `.gitattributes` sets LF line endings for `.env.example` and `tests/smoke.env`. A clone that existed before this rule can have CRLF in these files, and the `sed` commands of step 3 then do not match. Get an LF copy: `git rm --cached -r -q . && git reset --hard`. Do this only if you have no local changes. Or run `sed -i 's/\r$//' .env.example` before step 3.
+- `.gitattributes` sets LF line endings for `.env.example` and `tests/smoke.env`. A clone that existed before this rule can have CRLF in these files, and the `sed` commands of step 3 then do not match. Get an LF copy of these 2 files: `rm .env.example tests/smoke.env && git checkout -- .env.example tests/smoke.env`. Do this only if you have no local changes in these files. Or run `sed -i 's/\r$//' .env.example` before step 3.
 - On NTFS, `chmod` does not protect the files. Keep the repository in a folder that only your user can read, or use WSL.
 - Repeat the 2 `-f` options in each `docker compose` command that changes the helpdesk. Without `compose.webform.yaml`, Compose starts the helpdesk again with the web form off. Do not use `COMPOSE_FILE` with `:` on Windows.
 
