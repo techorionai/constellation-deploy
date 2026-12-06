@@ -993,7 +993,9 @@ Identity gives each Valkey call a limit of 2 seconds. The bucket `oauth_public` 
    An event `aof-write` or `aof-fsync-always` of 2000 ms or more is the cause.
 2. Look for the text "Asynchronous AOF fsync is taking too long" in `docker compose logs valkey`. The text shows that the disk is busy.
 3. If the disk is slow or busy, move the Docker data directory to a faster disk. Do not run other jobs with heavy disk writes on the same disk.
-4. Do not increase the limit of identity. A longer limit hides the stall and keeps the page waiting.
+4. Do not increase the limit of identity at this time. A longer limit hides the stall and keeps the page waiting.
+
+Known limit on a slow or busy disk: the Valkey settings of this repository reduce the stalls, but they do not stop all of them. On a slow or busy disk, for example Docker Desktop on Windows, a Valkey write can stall for more than the identity Valkey call limit of 2000 ms. Then a rare 503 at `/oauth/authorize` is possible. On a Linux host with a normal disk, the 503 does not occur. Use a faster disk, or a separate disk, for the `valkey-data` volume. Roadmap item R44 is the follow-up. R44 makes the Valkey call limit of identity longer and configurable with an environment variable.
 
 Sizing rules for `VALKEY_MAXMEMORY`:
 
