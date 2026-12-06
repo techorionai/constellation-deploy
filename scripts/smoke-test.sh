@@ -3912,7 +3912,7 @@ test_grafana_start_period() {
   local id value
   id="$(dc ps -q grafana | head -n 1 | tr -d "[:cntrl:]")"
   [ -n "$id" ] || { echo "no grafana container"; return 1; }
-  value="$(docker inspect --format "{{.Config.Healthcheck.StartPeriod}}" "$id" | tr -d "[:cntrl:]")"
+  value="$(docker inspect --format "{{json .Config.Healthcheck.StartPeriod}}" "$id" | tr -d "[:cntrl:]")"
   [ "$value" = "900000000000" ] || { echo "StartPeriod is $value, expected 900000000000"; return 1; }
 }
 
