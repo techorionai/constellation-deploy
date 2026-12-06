@@ -2000,7 +2000,8 @@ email_dc_run() {
     dc run "$@"
     return
   fi
-  project="$project" env_file="$env_file" webform_on="$webform_on"     timeout --kill-after=10s 120s bash -c "$(declare -f dc)"'; dc run "$@"' _ "$@" || code=$?
+  project="$project" env_file="$env_file" webform_on="$webform_on" \
+    timeout --kill-after=10s 120s bash -c "$(declare -f dc)"'; dc run "$@"' _ "$@" || code=$?
   if [ "$code" = "124" ] || [ "$code" = "137" ]; then
     echo "email CLI did not end in 120 s: $*" >>"$key_dir/cli-err"
     # SIGKILL stops the Compose client but not the run container. Write the state first, then remove the container.
@@ -2008,7 +2009,8 @@ email_dc_run() {
       dc ps -a
       dc logs --no-color --tail 50 email postgres
     } >"$key_dir/cli-timeout.log" 2>&1
-    docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=email"       --filter "label=com.docker.compose.oneoff=True" | xargs -r docker rm -f >>"$key_dir/cli-timeout.log" 2>&1 || true
+    docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=email" \
+      --filter "label=com.docker.compose.oneoff=True" | xargs -r docker rm -f >>"$key_dir/cli-timeout.log" 2>&1 || true
   fi
   return "$code"
 }
