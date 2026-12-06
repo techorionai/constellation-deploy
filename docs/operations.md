@@ -106,7 +106,7 @@ An old volume `postgres-data` of the same Compose project name keeps the old pas
 
 The backups have password hashes and wrapped secrets. They are encrypted with `age`. The host keeps only the public key (the recipient). A thief of the host cannot read a backup that he copies to another place.
 
-1. Make the key pair in a folder of your own. The image runs as the user `65532`, so `--user "$(id -u)"` makes the identity file belong to you:
+1. Make the key pair in a folder of your own (a new install does this in [step 4 of the install procedure](install.md#step-4-make-the-secrets)). The image runs as the user `65532`, so `--user "$(id -u)"` makes the identity file belong to you:
 
    ```sh
    install -d -m 0700 backup-keys

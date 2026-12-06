@@ -12,7 +12,7 @@ This page tells how to run the helpdesk service. See the [Docker Compose index](
 
 ## Helpdesk service
 
-The service `helpdesk` keeps customers and tickets. It uses the image `ghcr.io/techorionai/constellation-helpdesk:0.14.1`, the database `helpdesk`, and the Valkey user `helpdesk`. It publishes its API port `8080` as `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}`. The admin port `9090` is not published.
+The service `helpdesk` keeps customers and tickets. To install it, follow the [install procedure](install.md). To see how customers reach it, see [How customers reach you](customers.md). It uses the image `ghcr.io/techorionai/constellation-helpdesk:0.14.1`, the database `helpdesk`, and the Valkey user `helpdesk`. It publishes its API port `8080` as `${HELPDESK_BIND:-127.0.0.1}:${HELPDESK_PORT:-8081}`. The admin port `9090` is not published.
 
 - The helpdesk is a service client, as the events service is (see ["Service clients"](clients.md#service-clients)). Make its key with `bash scripts/new-service-client.sh helpdesk events:producer email:sender email:inbound_reader`. The role `events:producer` lets the helpdesk register its event types. The role `email:sender` lets it send replies. The role `email:inbound_reader` lets it read inbound mail. The role `email:inbound_reader` reads all inbound mail of the install, so give it to the helpdesk client only. The helpdesk reads the private key as the Compose secret `helpdesk_client_key` from the file `HELPDESK_CLIENT_KEY_FILE`.
 - It starts after identity and events are healthy. It is ready only after it publishes its event types and its manifest to the events service. If `readyz` does not give 200, examine `HELPDESK_CLIENT_KEY_ID` and the clients file first.
@@ -36,7 +36,7 @@ The helpdesk sends the reply of an agent to the customer by email, through the e
 
 The permission `helpdesk:ticket:reply` lets a principal send a reply. The role `support_agent` has it. The role `viewer` does not have it. The helpdesk client needs the role `email:sender` in `secrets/identity-clients.yaml`. Without it, each reply fails with a token error, and the helpdesk tries again until `HELPDESK_REPLIES__MAX_AGE` (2 hours).
 
-The install makes no sender rule. An email admin makes it. Without the rule, each reply fails with the kind `sender_not_allowed`. Make the rule for the app `helpdesk` and the address `HELPDESK_EMAIL_FROM`. The helpdesk sends from one address only, so the rule has the kind `address`. Do not use the kind `domain` for the helpdesk. With a `domain` rule, a helpdesk token can send email from all addresses of the domain. The example uses the address `support@example.com`:
+The Compose files make no sender rule. An email admin makes it, and [step 9 of the install procedure](install.md#step-9-make-the-sender-rules) does it for a new install. Without the rule, each reply fails with the kind `sender_not_allowed`. Make the rule for the app `helpdesk` and the address `HELPDESK_EMAIL_FROM`. The helpdesk sends from one address only, so the rule has the kind `address`. Do not use the kind `domain` for the helpdesk. With a `domain` rule, a helpdesk token can send email from all addresses of the domain. The example uses the address `support@example.com`:
 
 ```sh
 docker compose run --rm --no-deps -T email sender-rules create --app helpdesk --kind address --value support@example.com
@@ -58,7 +58,7 @@ The subject of a reply is `Re: <ticket subject> [#<number>]`. The token `[#<numb
 
 The helpdesk makes a ticket from an inbound email. The email service publishes the event `email.inbound.received`. The helpdesk consumes it from `events.stream:email` with the group `helpdesk`, reads the message with its own token (role `email:inbound_reader`), and makes a ticket or adds a message to a ticket. The inbound path is off when `HELPDESK_INBOUND_ADDRESSES` is empty. To turn it on, set `HELPDESK_INBOUND_ADDRESSES` in `.env` to the SES receiving addresses (see ["Inbound email"](email.md#inbound-email)), with a comma between the items. The email service must also have `EMAIL_INBOUND_ENABLED=true`. `scripts/check-compose.sh` shows a warning if only the helpdesk part is set. The helpdesk treats a sender as verified only when the DMARC verdict is `pass`.
 
-The table gives each setting. A `.env` name of "None" means that Compose does not pass the setting, and the image default applies.
+The table gives each setting. The names that the image reads for the `.env` variables are also in the table of [Names](configuration.md#names). A `.env` name of "None" means that Compose does not pass the setting, and the image default applies.
 
 | `.env` name | Config name | Default | Rule |
 | ----------- | ----------- | ------- | ---- |
@@ -107,17 +107,17 @@ The helpdesk image has a public web form. A person with no account sends a reque
 2. Set `HELPDESK_WEBFORM_KEY_FILE=./secrets/helpdesk-webform-key` in `.env`. The key is a Compose secret `helpdesk_webform_key`. It is never an environment variable value, because `docker inspect` shows a value. All helpdesk instances must use the same key.
 3. Start the helpdesk with the override file: `docker compose -f compose.yaml -f compose.webform.yaml up -d`. Use the same two `-f` options for each later `docker compose` command that changes the helpdesk. If you start with `compose.yaml` alone, the helpdesk starts again with the web form off.
 
-The override file sets `HELPDESK_WEBFORM__ENABLED` to `true` and `HELPDESK_WEBFORM__CHALLENGE_KEY_FILE` to `/run/secrets/helpdesk_webform_key`. It maps 7 optional variables of `.env`. Each is empty by default, so the default of the image applies:
+The override file sets `HELPDESK_WEBFORM__ENABLED` to `true` and `HELPDESK_WEBFORM__CHALLENGE_KEY_FILE` to `/run/secrets/helpdesk_webform_key`. It maps 7 optional variables of `.env`. The names that the image reads are in the table of [Names](configuration.md#names). Each variable is empty by default, so the default of the image applies:
 
-| Variable of `.env` | Variable of the image | Default | Range |
-| ------------------ | --------------------- | ------- | ----- |
-| `HELPDESK_WEBFORM_ALLOWED_ORIGINS` | `HELPDESK_WEBFORM__ALLOWED_ORIGINS` | empty | A comma list of origins |
-| `HELPDESK_WEBFORM_CHALLENGE_MAX_NUMBER` | `HELPDESK_WEBFORM__CHALLENGE_MAX_NUMBER` | `100000` | `1000` to `10000000` |
-| `HELPDESK_WEBFORM_CHALLENGE_TTL` | `HELPDESK_WEBFORM__CHALLENGE_TTL` | `10m` | `1m` to `1h` |
-| `HELPDESK_WEBFORM_CHALLENGE_IP_LIMIT_PER_MINUTE` | `HELPDESK_WEBFORM__CHALLENGE_IP_LIMIT_PER_MINUTE` | `30` | `1` to `10000` |
-| `HELPDESK_WEBFORM_SUBMIT_IP_LIMIT_PER_HOUR` | `HELPDESK_WEBFORM__SUBMIT_IP_LIMIT_PER_HOUR` | `10` | `1` to `10000` |
-| `HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR` | `HELPDESK_WEBFORM__MAX_NEW_TICKETS_PER_SENDER_PER_HOUR` | `5` | `1` to `1000` |
-| `HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_HOUR` | `HELPDESK_WEBFORM__MAX_NEW_TICKETS_PER_HOUR` | `200` | `1` to `100000` |
+| Variable of `.env` | Default | Range |
+| ------------------ | ------- | ----- |
+| `HELPDESK_WEBFORM_ALLOWED_ORIGINS` | empty | A comma list of origins |
+| `HELPDESK_WEBFORM_CHALLENGE_MAX_NUMBER` | `100000` | `1000` to `10000000` |
+| `HELPDESK_WEBFORM_CHALLENGE_TTL` | `10m` | `1m` to `1h` |
+| `HELPDESK_WEBFORM_CHALLENGE_IP_LIMIT_PER_MINUTE` | `30` | `1` to `10000` |
+| `HELPDESK_WEBFORM_SUBMIT_IP_LIMIT_PER_HOUR` | `10` | `1` to `10000` |
+| `HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR` | `5` | `1` to `1000` |
+| `HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_HOUR` | `200` | `1` to `100000` |
 
 - The hosted form is at `<HELPDESK_PUBLIC_BASE_URL>/support`. The 2 public operations are `POST /v1/public/web-form/challenges` and `POST /v1/public/web-form/submissions`. They need no token. With the web form off, they give 404.
 - The page `/support` needs a secure context, because it uses `crypto.subtle`. `HELPDESK_PUBLIC_BASE_URL` must start with `https://`, or it must be a loopback address for a local install. On plain HTTP to another host, the page shows the text of 503.

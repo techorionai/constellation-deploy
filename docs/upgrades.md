@@ -63,7 +63,7 @@ Upgrade from identity `0.5.0` to `0.6.0`: the new version adds the database migr
 
 ## Upgrade from v0.20.x to v0.21.0
 
-The release `v0.21.0` changes the identity image from `0.12.1` to `0.13.0`. The new image has the command `identity invite`. The command sends the invite email through the email service. The release adds the variables `IDENTITY_EMAIL_FROM` and `IDENTITY_EMAIL_FROM_NAME`. The new image has the same API and the same database. Do these steps in this order:
+The release `v0.21.0` changes the identity image from `0.12.1` to `0.13.0`. The new image has the `invite` command of identity (see [Invite a person](identity.md#invite-a-person)). The command sends the invite email through the email service. The release adds the variables `IDENTITY_EMAIL_FROM` and `IDENTITY_EMAIL_FROM_NAME`. The new image has the same API and the same database. Do these steps in this order:
 
 1. Get the files of the release `v0.21.0`.
 2. Set `IDENTITY_EMAIL_FROM` in `.env` if the default `no-reply@example.com` is wrong. The value must be a valid address. `IDENTITY_EMAIL_FROM_NAME` has 100 characters at most and no control character. The service `identity` does not check these values at the start. The command `invite` checks them.
