@@ -231,6 +231,9 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
+      # The first start of Grafana runs about 800 database migrations. On Docker Desktop or a slow
+      # disk it can take about 8 minutes. A failed probe in the start period does not count.
+      start_period: 15m
     # The network "alerts" has only Grafana and the pager.
     networks:
       - observability
