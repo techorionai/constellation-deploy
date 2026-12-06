@@ -2,7 +2,7 @@
 # Use it with the 3 other files. The secrets of the S3 keys are in compose.backup-s3.yaml:
 # docker compose -f compose.yaml -f compose.backup-s3.yaml -f compose.backup-restore.yaml \
 #   -f compose.backup-restore-s3.yaml run --rm backup-restore --all --terminate-connections
-# (see "Restore from S3" in docs/compose.md).
+# (see docs/operations.md, section "Restore from S3").
 services:
   backup-restore:
     environment:

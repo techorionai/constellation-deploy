@@ -2,7 +2,7 @@ apiVersion: 1
 
 # The contact point and the root policy for the pager. All alerts go to the pager. The token
 # comes from the environment of Grafana. The entrypoint reads it from the secret file
-# pager_grafana_token (see docs/compose.md). The provisioned root policy replaces a policy
+# pager_grafana_token (see docs/pager.md, section "Grafana alerting"). The provisioned root policy replaces a policy
 # that a user made in the Grafana UI.
 contactPoints:
   - orgId: 1

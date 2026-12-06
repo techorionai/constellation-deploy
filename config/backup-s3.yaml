@@ -1,6 +1,6 @@
 # Config of the backup CLI with an S3-compatible target. The override files compose.backup-s3.yaml
 # and compose.backup-restore-s3.yaml mount it in place of config/backup.yaml.
-# See "Backup to S3" in docs/compose.md. The two key files are Compose secrets. The file has no secret value.
+# See docs/operations.md, section "Backup to S3". The two key files are Compose secrets. The file has no secret value.
 # The CLI replaces ${NAME} and ${NAME:-default} with the value of the environment variable of
 # the container before it reads the YAML.
 server:

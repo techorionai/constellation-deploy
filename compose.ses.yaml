@@ -1,6 +1,6 @@
 # Override file for the SES provider. It publishes the email port for the SES notification endpoint.
 # Use it only with EMAIL_PROVIDER=ses: docker compose -f compose.yaml -f compose.ses.yaml up -d
-# (see "SES provider" in docs/compose.md). compose.yaml needs no SES variable and no SMTP variable.
+# (see docs/email.md, section "SES provider"). compose.yaml needs no SES variable and no SMTP variable.
 # Keep EMAIL_BIND on 127.0.0.1. A TLS reverse proxy on the same host connects to 127.0.0.1.
 services:
   email:

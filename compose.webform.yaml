@@ -1,6 +1,6 @@
 # Override file for the web form of the helpdesk. It turns the public web form on and adds the challenge key secret.
 # Use it with: docker compose -f compose.yaml -f compose.webform.yaml up -d
-# (see "Web form in the helpdesk" in docs/compose.md). compose.yaml keeps the web form off.
+# (see docs/helpdesk.md, section "Web form in the helpdesk"). compose.yaml keeps the web form off.
 # Set HELPDESK_WEBFORM_KEY_FILE in the env file. Empty variables use the default of the image.
 services:
   helpdesk:

@@ -535,7 +535,7 @@ test_no_password_in_logs() {
   done < <(grep -E '^[A-Za-z0-9_]*_PASSWORD=' "$env_file")
 }
 
-# Make the keys in a temporary folder with the procedures of docs/compose.md: the master key of
+# Make the keys in a temporary folder with the procedures of docs/identity.md and the other service pages: the master key of
 # identity, and the client keys and the clients file of the events and audit services (scripts/new-service-client.sh).
 # The folder has mode 0700 and each key file has mode 0444, so the container user can read it.
 # The script exports the paths. A shell variable overrides the env file.
@@ -3216,7 +3216,7 @@ test_api_token_group_isolation() {
 }
 
 # 021: the pager service and the Grafana contact point.
-# The token of the intake is in $key_dir/pager-grafana-token. The host makes it as docs/compose.md says.
+# The token of the intake is in $key_dir/pager-grafana-token. The host makes it as docs/pager.md says, section "Intake token of Grafana".
 
 pager_healthy() {
   [ "$(dc ps --format '{{.Service}} {{.Health}}' | awk '$1 == "pager" { print $2 }')" = "healthy" ]
@@ -3800,7 +3800,7 @@ test_restore_busy() {
   pg_admin helpdesk -c 'DROP TABLE smoke_busy_marker' >/dev/null || return 1
 }
 
-# 023-I5: the restore procedure of docs/compose.md. A marker row is in the backup, then the row is deleted, the
+# 023-I5: the restore procedure of docs/operations.md, section "Restore". A marker row is in the backup, then the row is deleted, the
 # services stop, the restore runs, and the marker is back.
 test_restore() {
   local out code count end
