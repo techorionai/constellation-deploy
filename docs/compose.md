@@ -162,7 +162,7 @@ Limit: Loki, Tempo, Prometheus, and the collector have no authentication. A plat
 
 ## Identity
 
-The service `identity` is the identity provider of the platform. It uses the image `ghcr.io/techorionai/constellation-identity:0.11.0`. It uses the database `identity` and the Valkey user `identity` that the provisioning services make from the name `identity` in `CONSTELLATION_SERVICES`.
+The service `identity` is the identity provider of the platform. It uses the image `ghcr.io/techorionai/constellation-identity:0.12.0`. It uses the database `identity` and the Valkey user `identity` that the provisioning services make from the name `identity` in `CONSTELLATION_SERVICES`.
 
 ### Master key
 
@@ -1211,6 +1211,18 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.20.x to v0.20.4
+
+The release `v0.20.4` changes the identity image from `0.11.0` to `0.12.0`. The new image logs the cause and the elapsed time of each rate limit store error. This helps to find the cause of a 503 response at `/oauth/authorize`. The new image has the same API, the same database, and the same settings. It has no new migration. Do these steps in this order:
+
+1. Get the files of the release `v0.20.4`.
+2. Run `docker compose pull` and `docker compose up -d`. If you use the web form, use the same two `-f` options as before (see "Web form in the helpdesk").
+
+### Roll back to v0.20.3
+
+1. Get the files of the release `v0.20.3`. Run `docker compose up -d`. The files set the identity image `0.11.0`.
+2. The database does not change, so no other step is necessary.
 
 ## Upgrade from v0.20.x to v0.20.3
 
