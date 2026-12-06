@@ -104,6 +104,7 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | `PAGER_DB_PASSWORD`, `PAGER_DB_PASSWORD_URLENCODED`, `PAGER_VALKEY_PASSWORD` | none | Database and Valkey passwords of the pager. The second value is the URL-encoded form of the first. |
 | `PAGER_CLIENT_KEY_FILE`, `PAGER_CLIENT_KEY_ID` | none | Path of the client key file of the pager on the host, and the ID of the key. The ID is not a secret. |
 | `PAGER_SECRETS_MASTER_KEY_FILE`, `PAGER_SECRETS_MASTER_KEY_ID` | none | Path of the master key file of the pager on the host, and the ID of the key. The ID is not a secret. See "Master key and channels". |
+| `IDENTITY_EMAIL_FROM`, `IDENTITY_EMAIL_FROM_NAME` | `no-reply@example.com`, `Constellation` | The sender address and the display name of the invite emails. An email admin must make a sender rule of the app `identity` for the address. See "Add users and agents". |
 | `PAGER_EMAIL_FROM` | `pager@example.com` | The sender address of the pager emails. An email admin must make a sender rule for it. See "Email channels". |
 | `PAGER_WEBHOOKS_ALLOW_PRIVATE_TARGETS`, `PAGER_WEBHOOKS_ALLOW_INSECURE_HTTP` | `false`, `false` | Let a webhook channel point to a private address or to an `http` URL. For a local install and for tests only. See "Webhook channels". |
 | `PAGER_WEBHOOKS_ALLOWED_CIDRS`, `PAGER_WEBHOOKS_TIMEOUT` | empty, `10s` | CIDR list of private prefixes that channels can reach, and the time limit of one send to a webhook. Do not put the Compose subnets in the list. See "Webhook channels". |
@@ -162,7 +163,7 @@ Limit: Loki, Tempo, Prometheus, and the collector have no authentication. A plat
 
 ## Identity
 
-The service `identity` is the identity provider of the platform. It uses the image `ghcr.io/techorionai/constellation-identity:0.12.1`. It uses the database `identity` and the Valkey user `identity` that the provisioning services make from the name `identity` in `CONSTELLATION_SERVICES`.
+The service `identity` is the identity provider of the platform. It uses the image `ghcr.io/techorionai/constellation-identity:0.13.0`. It uses the database `identity` and the Valkey user `identity` that the provisioning services make from the name `identity` in `CONSTELLATION_SERVICES`.
 
 ### Master key
 
@@ -198,6 +199,7 @@ The command `install -d -m 0700` does not change the mode of a folder that exist
 - An admin with no MFA must set up TOTP or register a passkey at the next login. This rule is on by default. The Compose file does not pass `IDENTITY_MFA__REQUIRE_FOR_ADMINS` to the container, so you cannot change the rule in `.env`. The service seals the TOTP secrets with the master key of identity. After the upgrade, each admin must set up TOTP or register a passkey at once. Until then, a person who knows the password of the admin can set up the second factor.
 - To remove the TOTP factor, the recovery codes, and all passkeys of a user who lost the device and the recovery codes, or a user with passkeys only (such a user has no recovery codes), run `docker compose exec identity /identity reset-mfa <email>`. Before you run it, check the identity of the requester outside the service, for example in person or by a call. After the reset, the password alone gives a login and a new second factor. The user must set up TOTP or register a passkey at once.
 - Users can register passkeys on the page `/account/passkeys`. The RP ID of a passkey is the host of `IDENTITY_ISSUER`. For a local use, set `IDENTITY_ISSUER` to `http://localhost:8080`, not `http://127.0.0.1:8080`. An issuer with an IP address as host turns passkeys off. Then the hosted passkey pages give 404, and a stored passkey does not count as a second factor. A change of the issuer host makes all stored passkeys useless. Warning: do not change the issuer host to an IP address after users registered passkeys. A user with passkeys only can then log in with the password alone. An admin with passkeys only can then set up TOTP after a login with the password alone. Before you change the issuer host, tell the users to register TOTP or a second passkey. See also "Lock-out warning". The setting `IDENTITY_WEBAUTHN__ENABLED` (default `true`) turns passkeys off. The Compose file does not pass it to the container, so you cannot change it in `.env`.
+- The command `identity invite` sends the invite email through the email service at `http://email:8080`. `compose.yaml` sets `IDENTITY_EMAIL__URL` and `IDENTITY_EMAIL__ALLOW_INSECURE_HTTP`, as for the other internal clients. `IDENTITY_EMAIL__FROM` comes from `IDENTITY_EMAIL_FROM` in `.env`. The default is `no-reply@example.com`. The domain `example.com` cannot send real mail, so set your own address. `IDENTITY_EMAIL__FROM_NAME` comes from `IDENTITY_EMAIL_FROM_NAME`. The default is `Constellation`. Only the command `invite` reads these values, and it checks them. The service `identity` does not check them at the start, and it does not depend on the email service. See "Add users and agents".
 - `secrets/identity-clients.yaml` is the clients file. The script `scripts/new-service-client.sh` writes it (see "Service clients"). Identity reads it only at the start, so restart `identity` after each change.
 - The `AllowInsecureHTTP` options of the services that call identity are for local Compose only (see "Add a service"). Production uses `https` and keeps the options `false`.
 
@@ -283,6 +285,116 @@ docker compose exec identity /identity assign-role <admin email> helpdesk:admin
 ```
 
 The command prints `assigned`, or `already assigned` if the user has the role. It exits with 1 and prints the reason if the user or the role does not exist. The command `list-roles <email>` shows the roles of a user. On Git Bash for Windows, put `MSYS_NO_PATHCONV=1` before the command, because Git Bash changes an argument that starts with `/`.
+
+## Add users and agents
+
+An admin adds a person with the command `identity invite`. Identity makes the user and an invite, gives the role, and sends the invite email through the email service. The person opens the link in the email and sets a password. Run the commands on the host of the stack, in the folder of the Compose files.
+
+### Before you start
+
+- The stack runs, and the services `identity` and `email` are `healthy`.
+- An email admin made a sender rule of the app `identity` for the address of `IDENTITY_EMAIL_FROM` (see "Issuer, port, and clients file"). The rule has the kind `address`:
+
+  ```sh
+  docker compose run --rm --no-deps -T email sender-rules create --app identity --kind address --value <IDENTITY_EMAIL_FROM>
+  ```
+
+- `IDENTITY_EMAIL_FROM` is a valid email address. `IDENTITY_EMAIL_FROM_NAME` has 100 characters at most and no control character. The command `invite` checks both values. A bad value gives exit 1 before the command makes the user, and stderr names the variable. The service `identity` does not check them at the start.
+- For a local test, start the stack with the profile `mailpit`. Mailpit shows the invite email at `http://127.0.0.1:8025`.
+
+### Invite a person
+
+```sh
+docker compose exec identity /identity invite <email> [<app>:<role>]
+```
+
+- `<email>` is the address of the person.
+- `<app>:<role>` is a role from the table in "Roles". The argument is optional. Without it, the user has only the role `identity:user`. All users hold this role, and the command writes no role row for it.
+- Put the options before the email. `--name <name>` sets the display name. The default is the text of the email before `@`. `--timeout <duration>` sets the time limit of the whole command. The default is `60s`. `--print-link` prints the link and sends no email (see "No email service").
+- On Git Bash for Windows, put `MSYS_NO_PATHCONV=1` before the command.
+- The link expires after `IDENTITY_INVITE__TTL`. The default is 72 hours.
+- If the command makes an error before it makes the user, no user exists. If the send fails, the user and the invite stay. After you fix the cause, run the same command again. The result is `invited again`. A new run sends a new link, and the old link stops working.
+
+| Case | Output on stdout | Exit code | Note |
+| ---- | ---------------- | --------- | ---- |
+| New email | `invited` | 0 | Makes the user, the invite, and the role. Sends the email. |
+| User with the status `invited` | `invited again` | 0 | Deletes the unused invites. Makes a new invite. Sends the email. |
+| Role `identity:user` | `invited` | 0 | The command writes no role row. |
+| `--print-link` | The link | 0 | Makes or renews the invite and gives the role. Sends no email. |
+| User with the status `active` | Nothing | 1 | No change. Use `assign-role`. |
+| User with the status `disabled` | Nothing | 1 | No change. |
+| Unknown role | Nothing | 1 | No change. |
+| No active signing key, and no `--print-link` | Nothing | 1 | No change. |
+| Two runs at the same time for the same new email | Nothing for the second run | 1 | The second run makes no change. |
+| Email service not configured, or a bad `IDENTITY_EMAIL__*` value, and no `--print-link` | Nothing | 1 | No change. stderr names the variable. |
+| The send fails, or the address is on the suppression list | Nothing | 1 | The user and the invite stay. |
+| The email, `--name`, the role format, or `--timeout` is not valid | Nothing | 2 | No change. stderr gives the rule. |
+
+The command writes errors to stderr in the form `invite failed: <text>`. It never writes the link or the token to a log. It writes the link to stdout only with `--print-link`.
+
+### Roles
+
+Give the role in the invite command, or later with `assign-role`. A user must log in again after a role change, because a token that was issued before the change does not have the new scopes.
+
+| Role | What it permits |
+| ---- | --------------- |
+| `helpdesk:support_agent` | Read and write customers and tickets, and send replies. |
+| `helpdesk:viewer` | Read customers and tickets. No reply. |
+| `helpdesk:admin` | Also change the SLA policies at `/settings/sla`. |
+| `pager:reporter` | Send alerts to the pager. |
+| `pager:responder` | Acknowledge and resolve incidents. |
+| `pager:viewer` | Read alerts and incidents. |
+| `pager:admin` | All pager permissions, also the notification channels. |
+| `audit:reader` | Search and export the audit entries. |
+| `email:viewer` | Read the messages of all apps. |
+| `email:admin` | All email permissions. Read the messages of all apps and all inbound email. |
+| `identity:admin` | Use the identity admin API: users, roles, clients, and agents. |
+
+Give `email:viewer` and `email:admin` only to operators who can read all customer mail. A role must be in a published manifest. Identity refuses a role of a service that has not started yet, so wait until the service is `healthy`.
+
+### Give a role to an existing user
+
+```sh
+docker compose exec identity /identity assign-role <email> <app>:<role>
+docker compose exec identity /identity list-roles <email>
+docker compose exec identity /identity revoke-role <email> <app>:<role>
+```
+
+Use `assign-role` for a user with the status `active`, because `invite` refuses such a user. `list-roles` shows the roles of the user. `revoke-role` removes one role.
+
+### Agents
+
+- A support agent is a person with a helpdesk role. Invite the agent as a user, for example with `helpdesk:support_agent`.
+- An AI agent is an agent principal. It is not a user, and it gets no invite and no email. The admin makes it with the identity admin API (`Agents_create` and `AgentRoles_assign`). The agent acts only for a user, with token exchange. See `docs/admin-api.md` and `docs/tokens.md` in the repository `constellation-identity`.
+- A script or a service that calls the API with no user is a service client (see "Service clients").
+
+### No email service
+
+Use `--print-link` when the email service is not available:
+
+```sh
+docker compose exec identity /identity invite --print-link <email> [<app>:<role>]
+```
+
+The command prints the link and sends no email. The link is a credential. Give it to the person through a safe channel. Do not put it in a ticket, a chat, or a log.
+
+### Troubleshooting
+
+Each row is an error of the command `invite` with exit 1. For each send error, run the same command again after the action. The result is `invited again`.
+
+| stderr text or cause | Cause | Action |
+| -------------------- | ----- | ------ |
+| The user is `active` | The person has an account. | Use `assign-role`. |
+| The user is `disabled` | An admin disabled the user. | Enable the user first (`Users_update` with `disabled` `false`), or use another address. |
+| Unknown role | The role is not in a published manifest. | Use a role of the table in "Roles". Start the service of the app first. |
+| No active signing key | Identity has not made its first signing key. | Start the service `identity` one time, then run the command again. |
+| Two runs at the same time | Another run made the user first. | Run the command again. The result is `invited again`. |
+| A missing or bad `IDENTITY_EMAIL__*` value | The settings of the email client are wrong. | Change the variable that stderr names in `.env`. Run `docker compose up -d identity`. Run the command again. |
+| `sender_not_allowed` | No sender rule of the app `identity` for the `from` address. | Make the sender rule (see "Before you start"). Run the command again. |
+| 401 just after a key rotation | The email service loads the new key late. | Wait some minutes. Run the command again. |
+| 403 or another 4xx | The email service refuses the token of the app `identity`. | Examine the logs of the email service and the token. Run the command again. |
+| 503 or no connection | The email service is not available. | Make sure that the email service is `healthy`. Run the command again. |
+| `suppressed` | The address had a bounce or a complaint. | Make sure with the person that the address has no error, or use another address. To delete the address from the suppression list, an operator with the role `email:admin` calls `Suppressions_delete` of the email API (see `docs/api.md` in the repository `constellation-email`). |
 
 ## Events service
 
@@ -688,7 +800,7 @@ Open the UI at `http://127.0.0.1:8025` to see each email that the service sent. 
 
 See "Upgrade from v0.10.0 to v0.11.0". The smoke test makes the clients `smoke_email` (role `email:sender`) and `smoke_email_admin` (role `email:admin`). The admin makes a sender rule and a template. The sender sends the template to Mailpit, and the test reads the message from the Mailpit API. Then it examines the audit entry, the 7 event types, the denied cases, the refusal of the inbound read API, the secrets store, and the logs (checks E1 to E16).
 
-The checks 027-S1 to 027-S7 run the commands `assign-role` and `list-roles` of identity and `sender-rules create` and `sender-rules list` of the email service. They examine the output, the repeat of a command, the unknown role, and the invalid value. The check 027-S7 runs `sender-rules create --app pager` two times. Each email CLI call of the smoke test has the flag `--timeout 60s` and an outer limit of 120 seconds. The email image of this release is `0.7.0` and the identity image is `0.11.0`.
+The checks 027-S1 to 027-S7 run the commands `assign-role` and `list-roles` of identity and `sender-rules create` and `sender-rules list` of the email service. They examine the output, the repeat of a command, the unknown role, and the invalid value. The check 027-S7 runs `sender-rules create --app pager` two times. Each email CLI call of the smoke test has the flag `--timeout 60s` and an outer limit of 120 seconds. The email image of this release is `0.7.0` and the identity image is `0.13.0`.
 
 ### Troubleshooting: an email CLI command does not end
 
@@ -1231,6 +1343,20 @@ If step 5 comes before step 4, the audit service gets `NOPERM` on `SSCAN audit.a
 The release `v0.6.0` deletes the transition selectors. See "Upgrade from v0.5.0 to v0.6.0".
 
 Identity `0.9.0` limits the denied token entries. See "Audit stream retention" and "Valkey" for the buckets, the counter, and the new sizing rule.
+
+## Upgrade from v0.20.x to v0.21.0
+
+The release `v0.21.0` changes the identity image from `0.12.1` to `0.13.0`. The new image has the command `identity invite`. The command sends the invite email through the email service. The release adds the variables `IDENTITY_EMAIL_FROM` and `IDENTITY_EMAIL_FROM_NAME`. The new image has the same API and the same database. Do these steps in this order:
+
+1. Get the files of the release `v0.21.0`.
+2. Set `IDENTITY_EMAIL_FROM` in `.env` if the default `no-reply@example.com` is wrong. The value must be a valid address. `IDENTITY_EMAIL_FROM_NAME` has 100 characters at most and no control character. The service `identity` does not check these values at the start. The command `invite` checks them.
+3. Run `docker compose pull` and `docker compose up -d`. If you use the web form, use the same two `-f` options as before (see "Web form in the helpdesk").
+4. Make the sender rule of the app `identity` and the kind `address` for the value of `IDENTITY_EMAIL_FROM` (see "Add users and agents").
+
+### Roll back to v0.20.6
+
+1. Get the files of the release `v0.20.6`. Run `docker compose up -d`. The files set the identity image `0.12.1`.
+2. The sender rule can stay. The image `0.12.1` has no command `invite`.
 
 ## Upgrade from v0.20.x to v0.20.6
 

@@ -73,18 +73,26 @@ These steps run the whole platform on one computer with Docker. They are for a t
    ```
 
    The admin must log in again in the helpdesk UI after this step. A token that was issued before the change does not have the new scopes.
-9. Make the sender rules. Use the values of `HELPDESK_EMAIL_FROM` and `PAGER_EMAIL_FROM` in `.env`:
+9. Make the sender rules. Use the values of `HELPDESK_EMAIL_FROM`, `PAGER_EMAIL_FROM`, and `IDENTITY_EMAIL_FROM` in `.env`:
 
    ```sh
    docker compose run --rm --no-deps -T email sender-rules create --app helpdesk --kind address --value <HELPDESK_EMAIL_FROM>
    docker compose run --rm --no-deps -T email sender-rules create --app pager --kind address --value <PAGER_EMAIL_FROM>
+   docker compose run --rm --no-deps -T email sender-rules create --app identity --kind address --value <IDENTITY_EMAIL_FROM>
    ```
 
    Each command prints `created <id>` or `exists <id>` in about 10 seconds. If a command does not end or stops with an error, see "Troubleshooting: an email CLI command does not end" in `docs/compose.md`.
 
-10. Open the URLs in the table below.
-11. Optional: run `bash scripts/smoke-test.sh`. It uses its own Compose project, so it does not change the local data. It needs `jq` and takes some minutes.
-12. Stop the stack with `docker compose -f compose.yaml -f compose.webform.yaml down`. The command `down -v` also removes all data.
+10. Add users and agents. This example invites a support agent. Identity sends the invite email through the email service. With the profile `mailpit`, open Mailpit at `http://127.0.0.1:8025`, open the invite email, and use the link to set a password:
+
+    ```sh
+    docker compose exec identity /identity invite agent@example.com helpdesk:support_agent
+    ```
+
+    The roles, the agents, and the errors are in the section "Add users and agents" of `docs/compose.md`.
+11. Open the URLs in the table below.
+12. Optional: run `bash scripts/smoke-test.sh`. It uses its own Compose project, so it does not change the local data. It needs `jq` and takes some minutes.
+13. Stop the stack with `docker compose -f compose.yaml -f compose.webform.yaml down`. The command `down -v` also removes all data.
 
 | URL | What it shows |
 | --- | ------------- |
