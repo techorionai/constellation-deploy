@@ -2003,10 +2003,12 @@ email_dc_run() {
   project="$project" env_file="$env_file" webform_on="$webform_on"     timeout --kill-after=10s 120s bash -c "$(declare -f dc)"'; dc run "$@"' _ "$@" || code=$?
   if [ "$code" = "124" ] || [ "$code" = "137" ]; then
     echo "email CLI did not end in 120 s: $*" >>"$key_dir/cli-err"
+    # SIGKILL stops the Compose client but not the run container. Write the state first, then remove the container.
     {
       dc ps -a
       dc logs --no-color --tail 50 email postgres
     } >"$key_dir/cli-timeout.log" 2>&1
+    docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=email"       --filter "label=com.docker.compose.oneoff=True" | xargs -r docker rm -f >>"$key_dir/cli-timeout.log" 2>&1 || true
   fi
   return "$code"
 }
@@ -2090,19 +2092,26 @@ test_cli_sender_rule_invalid() {
 }
 
 # 027-S7: sender-rules create with --app pager gives "created <id>", then "exists <id>" with the same ID. Each
-# run ends in less than 120 s. The value differs from the rule of 022-S2.
+# run ends in less than 120 s. The list for the app pager has the rule. The value differs from the rule of 022-S2.
 test_cli_sender_rule_pager() {
-  local out first second start
+  local out first second start took pager_value
+  pager_value="smoke-cli-pager@example.test"
   start="$SECONDS"
-  email_cli sender-rules create --timeout 60s --app pager --kind address --value smoke-cli-pager@example.test ||
+  email_cli sender-rules create --timeout 60s --app pager --kind address --value "$pager_value" ||
     { echo "pager create failed: $(cat "$key_dir/cli-out" "$key_dir/cli-err")"; return 1; }
+  took=$((SECONDS - start))
+  [ "$took" -lt 120 ] || { echo "the first pager create took $took s"; return 1; }
   out="$(cat "$key_dir/cli-out")"
   case "$out" in "created "*) first="${out#created }" ;; *) echo "pager create gave '$out'"; return 1 ;; esac
-  email_cli sender-rules create --timeout 60s --app pager --kind address --value smoke-cli-pager@example.test ||
+  start="$SECONDS"
+  email_cli sender-rules create --timeout 60s --app pager --kind address --value "$pager_value" ||
     { echo "the second pager create failed: $(cat "$key_dir/cli-out" "$key_dir/cli-err")"; return 1; }
+  took=$((SECONDS - start))
+  [ "$took" -lt 120 ] || { echo "the second pager create took $took s"; return 1; }
   second="$(cat "$key_dir/cli-out")"
   [ "$second" = "exists $first" ] || { echo "the second pager create gave '$second', not 'exists $first'"; return 1; }
-  [ $((SECONDS - start)) -lt 240 ] || { echo "the pager creates took $((SECONDS - start)) s"; return 1; }
+  email_cli sender-rules list --timeout 60s --app pager || { echo "pager list failed: $(cat "$key_dir/cli-err")"; return 1; }
+  grep -qxF "$first pager address $pager_value" "$key_dir/cli-out" || { echo "pager list gave: $(cat "$key_dir/cli-out")"; return 1; }
 }
 
 # 049-S5: a token with the scope helpdesk:ticket:write only cannot reply. The result is 403 insufficient_scope,

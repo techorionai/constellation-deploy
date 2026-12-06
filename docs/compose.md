@@ -690,6 +690,26 @@ See "Upgrade from v0.10.0 to v0.11.0". The smoke test makes the clients `smoke_e
 
 The checks 027-S1 to 027-S7 run the commands `assign-role` and `list-roles` of identity and `sender-rules create` and `sender-rules list` of the email service. They examine the output, the repeat of a command, the unknown role, and the invalid value. The check 027-S7 runs `sender-rules create --app pager` two times. Each email CLI call of the smoke test has the flag `--timeout 60s` and an outer limit of 120 seconds. The email image of this release is `0.7.0` and the identity image is `0.11.0`.
 
+### Troubleshooting: an email CLI command does not end
+
+The commands `sender-rules` and `secrets` of the email service normally end in about 10 seconds on Docker Desktop. They run no migration and take no migration lock. They read the version of each migration set, and then they run the command. Each command has the flag `--timeout`. The default is `60s`. Put the flag after the subcommand and before the other flags and arguments, for example `sender-rules create --timeout 60s --app pager --kind address --value <address>`. The Go flag parser stops at the first argument that is not a flag. The command ends in the value of `--timeout` plus 2 seconds at most. A second Ctrl+C stops the process at once.
+
+The command can give one of these errors:
+
+1. `<subcommand>: time limit <d> passed while <step>.` The step is `connect`, `migration check: <set name>`, or `command`. A session of the database holds a lock, or the database does not answer. Do these steps:
+   1. Run `docker compose ps email postgres`. Both services must be healthy.
+   2. Look for a session that holds a lock on the table `sender_rules`. Run these queries:
+
+      ```sh
+      docker compose exec -T postgres psql -U postgres -d email -c "SELECT pid, state, wait_event_type, left(query, 80) AS query FROM pg_stat_activity WHERE datname = 'email'"
+      docker compose exec -T postgres psql -U postgres -d email -c "SELECT l.pid, l.mode, l.granted, c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname = 'sender_rules'"
+      ```
+   3. End the session that holds the lock. Then run the command again.
+2. `migration set <set> is not current. Start the email service first`: the email service did not run the migrations of this version. Run `docker compose up -d email` and wait until it is healthy. Then run the command again. This error is normal on a new database before the first start of the email service.
+3. `migration set <set> has a dirty version <v>`: a migration stopped in the middle. Read `docker compose logs email` of the last start. See "A migration set has a dirty version" in [docs/operations.md of constellation-email at the tag v0.7.0](https://github.com/techorionai/constellation-email/blob/v0.7.0/docs/operations.md). The section "A CLI command does not end" in the same file gives more data.
+
+If a command still does not end after the steps above, the cause can be outside the email binary, for example a stalled `docker compose run` on Docker Desktop. Restart Docker Desktop, or use the email API as the second way (see "Email replies").
+
 ## Pager service
 
 The pager receives alerts from Grafana and from services, groups them, and tracks the acknowledge and resolve steps. The image is `ghcr.io/techorionai/constellation-pager:0.2.0`. The service has no published port (the callers are in the Compose networks). To reach the API from the host, use a port forward.
@@ -978,26 +998,6 @@ Persistence settings of Valkey:
 | `latency-monitor-threshold` | `100` | Valkey records each event of 100 ms or more. Read the events with `LATENCY LATEST` and `LATENCY DOCTOR`. |
 
 A container restart loses no data, because the data is in the page cache of the host. A crash of the host during an AOF rewrite loses the Valkey writes of the time that the rewrite runs. For a large dataset this time can be longer than 30 seconds. Valkey data is not durable business data. All durable data is in PostgreSQL, and the outbox in PostgreSQL keeps the events that are not published.
-
-### Troubleshooting: an email CLI command does not end
-
-The commands `sender-rules` and `secrets` of the email service normally end in about 10 seconds on Docker Desktop. They run no migration and take no migration lock. They read the version of each migration set, and then they run the command. Each command has the flag `--timeout`. The default is `60s`. Put the flag after the subcommand and before the other flags and arguments, for example `sender-rules create --timeout 60s --app pager --kind address --value <address>`. The Go flag parser stops at the first argument that is not a flag. The command ends in the value of `--timeout` plus 2 seconds at most. A second Ctrl+C stops the process at once.
-
-The command can give one of these errors:
-
-1. `<subcommand>: time limit <d> passed while <step>.` The step is `connect`, `migration check: <set name>`, or `command`. A session of the database holds a lock, or the database does not answer. Do these steps:
-   1. Run `docker compose ps email postgres`. Both services must be healthy.
-   2. Look for a session that holds a lock on the table `sender_rules`. Run these queries:
-
-      ```sh
-      docker compose exec -T postgres psql -U postgres -d email -c "SELECT pid, state, wait_event_type, left(query, 80) AS query FROM pg_stat_activity WHERE datname = 'email'"
-      docker compose exec -T postgres psql -U postgres -d email -c "SELECT l.pid, l.mode, l.granted, c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname = 'sender_rules'"
-      ```
-   3. End the session that holds the lock. Then run the command again.
-2. `migration set <set> is not current. Start the email service first`: the email service did not run the migrations of this version. Run `docker compose up -d email` and wait until it is healthy. Then run the command again. This error is normal on a new database before the first start of the email service.
-3. `migration set <set> has a dirty version <v>`: a migration stopped in the middle. Read `docker compose logs email` of the last start. See "A migration set has a dirty version" in [docs/operations.md of constellation-email at the tag v0.7.0](https://github.com/techorionai/constellation-email/blob/v0.7.0/docs/operations.md). The section "A CLI command does not end" in the same file gives more data.
-
-If a command still does not end after the steps above, the cause can be outside the email binary, for example a stalled `docker compose run` on Docker Desktop. Restart Docker Desktop, or use the email API as the second way (see "Email replies").
 
 ### Troubleshooting: identity gives 503 with `identity.rate_limit.unavailable`
 
