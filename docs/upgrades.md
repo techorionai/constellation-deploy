@@ -72,7 +72,7 @@ The release `v0.22.0` changes the identity image from `0.13.0` to `0.14.0` and t
 
 ### Roll back to v0.21.2
 
-1. Get the files of the release `v0.21.2`. Run `docker compose up -d`. The files set the identity image `0.13.0` and the helpdesk image `0.14.1`.
+1. Get the files of the release `v0.21.2`. Run `docker compose pull` and `docker compose up -d`. The files set the identity image `0.13.0` and the helpdesk image `0.14.1`.
 
 ## Upgrade from v0.20.x to v0.21.0
 

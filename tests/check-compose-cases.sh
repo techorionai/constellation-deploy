@@ -1167,11 +1167,11 @@ u038_tags() {
     [ -n "$ver" ] || { echo "FAIL: 038-U5: no $app image version in compose.yaml"; return 1; }
     for f in "$root/README.md" "$root"/docs/*.md; do
       [ "$(basename "$f")" = "upgrades.md" ] && continue
-      found="$(tr -d '\r' < "$f" | grep -oE "constellation-$app(:[0-9][0-9.]*|/(blob|tree)/v[0-9][0-9.]*)" || true)"
+      found="$(tr -d '\r' < "$f" | grep -oE "constellation-$app(:[0-9][0-9.]*|/(blob|tree)/v[0-9][0-9.]*)|$app image (is |tag is |at )?\`[0-9][0-9.]*\`" || true)"
       [ -n "$found" ] || continue
       while IFS= read -r m; do
         case "$m" in
-          *":$ver" | *"/v$ver") ;;
+          *":$ver" | *"/v$ver" | *"\`$ver\`") ;;
           *) echo "FAIL: 038-U5: $f: $m is not the version $ver of compose.yaml"; bad=1 ;;
         esac
       done <<< "$found"
@@ -1233,6 +1233,9 @@ printf 'It uses the image `ghcr.io/techorionai/constellation-identity:0.13.0`.\n
 u038_tags "$fx" > /dev/null && { echo "FAIL: 038-U5: no failure for an old image tag"; u038_ok=0; }
 printf 'See [x](https://github.com/techorionai/constellation-helpdesk/blob/v0.14.1/docs/a.md).\n' > "$fx/docs/email.md"
 u038_tags "$fx" > /dev/null && { echo "FAIL: 038-U5: no failure for an old tag link"; u038_ok=0; }
+printf 'The identity image is `0.13.0`.
+' > "$fx/docs/email.md"
+u038_tags "$fx" > /dev/null && { echo "FAIL: 038-U5: no failure for an old tag in prose"; u038_ok=0; }
 rm -rf "$fx"
 tmp=""
 [ "$u038_ok" -eq 1 ] && echo "ok: 038-U5: the image tags in the docs agree with compose.yaml" || failed=1
