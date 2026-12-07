@@ -1912,14 +1912,14 @@ test_ui_cors() {
   expect_header "$out" Access-Control-Allow-Origin "$base" || { echo "$out"; return 1; }
 }
 
-# UI5: identity accepts the authorization request of the UI (6 helpdesk scopes, plan 026 D11) and redirects to the login page.
+# UI5: identity accepts the authorization request of the UI (7 helpdesk scopes, plan 026 D11 and helpdesk 0.16.0) and redirects to the login page.
 test_ui_authorize() {
   local out base scope code redirect
   base="$(envval HELPDESK_PUBLIC_BASE_URL)"
   redirect="$base/auth/callback"
   redirect="${redirect//:/%3A}"
   redirect="${redirect//\//%2F}"
-  scope="openid%20email%20profile%20offline_access%20helpdesk:ticket:read%20helpdesk:ticket:write%20helpdesk:ticket:reply%20helpdesk:customer:read%20helpdesk:customer:write%20helpdesk:sla_policy:write"
+  scope="openid%20email%20profile%20offline_access%20helpdesk:ticket:read%20helpdesk:ticket:write%20helpdesk:ticket:reply%20helpdesk:customer:read%20helpdesk:customer:write%20helpdesk:sla_policy:write%20helpdesk:team:write"
   out="$(net_http identity 8080 GET "/oauth/authorize?client_id=helpdesk-ui&redirect_uri=$redirect&response_type=code&scope=$scope&state=$(random_hex 16)&nonce=$(random_hex 16)&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256" "" text/plain)"
   code="$(printf '%s\n' "$out" | http_status_of)"
   case "$code" in
@@ -2480,7 +2480,7 @@ test_mcp_denied() {
   wait_audit_rows 90 "service = 'helpdesk' AND action = 'helpdesk:ticket:create' AND result = 'denied' AND actor = 'smoke_helpdesk' AND details->>'channel' = 'mcp'"
 }
 
-# M6: tools/list has 13 tools (9 of helpdesk 0.7, 2 of helpdesk 0.8, and the 2 SLA tools of helpdesk 0.12.0). Each tool has its scope of the tools table of helpdesk#3 in _meta.
+# M6: tools/list has 22 tools (9 of helpdesk 0.7, 2 of helpdesk 0.8, the 2 SLA tools of helpdesk 0.12.0, and the 9 team and assignment tools of helpdesk 0.16.0). Each tool has its scope of the tools table of helpdesk#3 in _meta.
 test_mcp_tools() {
   local token out count pair tool scope items
   token="$(client_token smoke_helpdesk helpdesk "helpdesk:customer:write helpdesk:ticket:write helpdesk:ticket:read")" ||
@@ -2492,7 +2492,7 @@ test_mcp_tools() {
   count="$(printf '%s' "$out" | grep -o '"name" *: *"[a-z_]*"' | grep -c -E '"(list_ticket_messages|reply_to_ticket)"')"
   [ "$count" = "2" ] || { echo "tools/list has $count message tools, not 2: $out"; return 1; }
   count="$(printf '%s' "$out" | grep -o 'ai\.techorion\.constellation/requiredScopes' | wc -l | tr -d ' ')"
-  [ "$count" = "13" ] || { echo "$count tools have requiredScopes, not 13: $out"; return 1; }
+  [ "$count" = "22" ] || { echo "$count tools have requiredScopes, not 22: $out"; return 1; }
   # Put each tool on its own line. The _meta field is the first field of a tool.
   items="$(printf '%s' "$out" | sed 's/{"_meta":{"ai\.techorion/\n&/g')"
   for pair in list_customers:helpdesk:customer:read get_customer:helpdesk:customer:read \
@@ -2500,7 +2500,10 @@ test_mcp_tools() {
     update_customer:helpdesk:customer:write list_tickets:helpdesk:ticket:read \
     get_ticket:helpdesk:ticket:read create_ticket:helpdesk:ticket:write update_ticket:helpdesk:ticket:write \
     list_ticket_messages:helpdesk:ticket:read reply_to_ticket:helpdesk:ticket:reply \
-    list_sla_policies:helpdesk:ticket:read update_sla_policy:helpdesk:sla_policy:write; do
+    list_sla_policies:helpdesk:ticket:read update_sla_policy:helpdesk:sla_policy:write \
+    list_teams:helpdesk:ticket:read get_team:helpdesk:ticket:read create_team:helpdesk:team:write \
+    update_team:helpdesk:team:write delete_team:helpdesk:team:write list_team_members:helpdesk:ticket:read \
+    add_team_member:helpdesk:team:write remove_team_member:helpdesk:team:write assign_ticket:helpdesk:ticket:write; do
     tool="${pair%%:*}"
     scope="${pair#*:}"
     printf '%s\n' "$items" | grep -F "/requiredScopes\":[\"$scope\"]" | grep -qF "\"name\":\"$tool\"" ||

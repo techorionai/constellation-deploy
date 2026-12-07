@@ -186,7 +186,7 @@ The release `v0.19.0` changes the helpdesk image from `0.8.0` to `0.12.0`. The n
 
 1. Get the files of the release `v0.19.0`.
 2. Run `docker compose pull` and `docker compose up -d`. The helpdesk runs the migrations `0005_sla` and `0006_web_form`. The SLA variables `HELPDESK_SLA_POLL_INTERVAL` and `HELPDESK_SLA_BATCH_SIZE` are optional.
-3. Give the role `helpdesk:admin` to the users who change the SLA policies. The first way is the command `docker compose exec identity /identity assign-role <email> helpdesk:admin` (identity `0.11.0` or later). The second way is the operation `UserRoles_assign` of identity. No user has the role after the upgrade. The UI asks for the scope `helpdesk:sla_policy:write`, so a user with no such role cannot open the page `/settings/sla`.
+3. Give the role `helpdesk:admin` to the users who change the SLA policies. The first way is the command `docker compose exec identity /identity assign-role <email> helpdesk:admin` (identity `0.11.0` or later). The second way is the operation `UserRoles_assign` of identity. No user has the role after the upgrade. The UI asks for the scope `helpdesk:sla_policy:write`, so a user with no such role cannot open the page `/settings/sla`. From the helpdesk image `0.16.0`, the role `helpdesk:admin` also has the scope `helpdesk:team:write`. It is for the users who create, change, and delete teams and change their members. The role `support_agent` has no such scope.
 4. To turn on the web form, make the key, set `HELPDESK_WEBFORM_KEY_FILE` and the optional variables, and run `docker compose -f compose.yaml -f compose.webform.yaml up -d` (see ["Web form in the helpdesk"](helpdesk.md#web-form-in-the-helpdesk)).
 
 ### Roll back to v0.18.x
