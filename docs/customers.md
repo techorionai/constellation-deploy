@@ -34,7 +34,7 @@ What you set up:
 - Set `HELPDESK_INBOUND_ADDRESSES` in `.env` to the support addresses, with a comma between the items (see [Inbound email in the helpdesk](helpdesk.md#inbound-email-in-the-helpdesk)).
 - Make the sender rule of step 9 of the [install procedure](install.md#step-9-make-the-sender-rules) for `HELPDESK_EMAIL_FROM`. Without it, each reply fails with `sender_not_allowed`.
 
-Limit: this channel does not work on `localhost`. SNS cannot reach a local host, and a local install has no domain with an MX record. With the profile `mailpit`, the helpdesk sends replies to Mailpit only, and it receives no email. For the settings of the helpdesk image, see [`docs/inbound-email.md`](https://github.com/techorionai/constellation-helpdesk/blob/v0.15.0/docs/inbound-email.md) of `constellation-helpdesk` at the tag `v0.15.0`.
+Limit: this channel does not work on `localhost`. SNS cannot reach a local host, and a local install has no domain with an MX record. With the profile `mailpit`, the helpdesk sends replies to Mailpit only, and it receives no email. For the settings of the helpdesk image, see [`docs/inbound-email.md`](https://github.com/techorionai/constellation-helpdesk/blob/v0.17.0/docs/inbound-email.md) of `constellation-helpdesk` at the tag `v0.17.0`.
 
 ### Web form
 
@@ -47,7 +47,7 @@ What you set up:
 - Use a secure context. The page needs `crypto.subtle`, so `HELPDESK_PUBLIC_BASE_URL` must be `localhost` or an `https://` URL. On plain HTTP to another host, the page shows an error.
 - For a public install, put a TLS reverse proxy in front of the helpdesk and set `HELPDESK_TRUSTED_PROXIES`.
 
-The web form works on a local install. Open `http://localhost:8081/support`. The address of a request is not verified, and the helpdesk sends no email after a request. For all settings and limits, see [Web form in the helpdesk](helpdesk.md#web-form-in-the-helpdesk) and [`docs/web-form.md`](https://github.com/techorionai/constellation-helpdesk/blob/v0.15.0/docs/web-form.md) of `constellation-helpdesk` at the tag `v0.15.0`.
+The web form works on a local install. Open `http://localhost:8081/support`. The address of a request is not verified, and the helpdesk sends no email after a request. For all settings and limits, see [Web form in the helpdesk](helpdesk.md#web-form-in-the-helpdesk) and [`docs/web-form.md`](https://github.com/techorionai/constellation-helpdesk/blob/v0.17.0/docs/web-form.md) of `constellation-helpdesk` at the tag `v0.17.0`.
 
 ### API and MCP tools
 
@@ -57,7 +57,7 @@ What you set up:
 
 - Give a person the role `helpdesk:support_agent` or `helpdesk:admin` (see [Roles](identity.md#roles)), or make a service client with the scopes that the work needs (see [Service clients](clients.md#service-clients)).
 - For a public install, set `HELPDESK_PUBLIC_BASE_URL` to the `https://` URL and put a TLS reverse proxy in front of the helpdesk. The proxy must forward all paths of this origin, also `/mcp` and `/.well-known/`.
-- For an AI gateway, see the notes in [Helpdesk service](helpdesk.md#helpdesk-service) and [`docs/mcp.md`](https://github.com/techorionai/constellation-helpdesk/blob/v0.15.0/docs/mcp.md) of `constellation-helpdesk` at the tag `v0.15.0`.
+- For an AI gateway, see the notes in [Helpdesk service](helpdesk.md#helpdesk-service) and [`docs/mcp.md`](https://github.com/techorionai/constellation-helpdesk/blob/v0.17.0/docs/mcp.md) of `constellation-helpdesk` at the tag `v0.17.0`.
 
 This channel works on a local install, because the helpdesk port is on `localhost`.
 

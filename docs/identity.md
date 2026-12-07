@@ -207,7 +207,7 @@ Give the role in the invite command, or later with `assign-role`. A user must lo
 | ---- | --------------- |
 | `helpdesk:support_agent` | Read and write customers and tickets, and send replies. |
 | `helpdesk:viewer` | Read customers and tickets. No reply. |
-| `helpdesk:admin` | Also change the SLA policies at `/settings/sla`. |
+| `helpdesk:admin` | Also change the SLA policies at `/settings/sla` (scope `helpdesk:sla_policy:write`) and the teams at `/teams` (scope `helpdesk:team:write`). |
 | `pager:reporter` | Send alerts to the pager. |
 | `pager:responder` | Acknowledge and resolve incidents. |
 | `pager:viewer` | Read alerts and incidents. |

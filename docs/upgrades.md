@@ -5,6 +5,8 @@ This page tells how to upgrade from each release. The newest release is first. S
 ## Contents
 
 - [Upgrade](#upgrade)
+- [Upgrade from v0.22.x to v0.23.0](#upgrade-from-v022x-to-v0230)
+  - [Roll back to v0.22.x](#roll-back-to-v022x)
 - [Upgrade from v0.21.x to v0.22.0](#upgrade-from-v021x-to-v0220)
   - [Roll back to v0.21.2](#roll-back-to-v0212)
 - [Upgrade from v0.20.x to v0.21.0](#upgrade-from-v020x-to-v0210)
@@ -62,6 +64,19 @@ This page tells how to upgrade from each release. The newest release is first. S
 Change an image tag in a release of this repository. Read the release notes of the image before you change a tag. Then run `docker compose pull` and `docker compose up -d`. Each release of this repository examines the tags.
 
 Upgrade from identity `0.5.0` to `0.6.0`: the new version adds the database migrations `0014` and `0015`. The migrations only add objects. Read the [release notes](https://github.com/techorionai/constellation-identity/releases/tag/v0.6.0) of identity `v0.6.0` and make a backup of the database before you update. The new settings of the upstream login are optional. With no client ID, identity has no upstream login.
+
+## Upgrade from v0.22.x to v0.23.0
+
+The release `v0.23.0` changes the helpdesk image from `0.15.0` to `0.17.0`. The new helpdesk has teams and ticket assignment. It has 9 more MCP tools, the page `/teams` in the UI, and the scope `helpdesk:team:write`. The role `helpdesk:admin` has this scope. The role `support_agent` does not have it. The helpdesk runs the migration `0007_teams_assignment` at the start. The release adds no variable. Do these steps in this order:
+
+1. Get the files of the release `v0.23.0`.
+2. Run `docker compose pull` and `docker compose up -d`. If you use the web form, use the same two `-f` options as before (see ["Web form in the helpdesk"](helpdesk.md#web-form-in-the-helpdesk)).
+3. Tell each user with the role `helpdesk:admin` to log in again. A token from before the update has no `helpdesk:team:write`. Until the user logs in again, the page `/teams` refuses the changes of teams.
+
+### Roll back to v0.22.x
+
+1. Get the files of the release `v0.22.x`. Run `docker compose pull` and `docker compose up -d`. The files set the helpdesk image `0.15.0`.
+2. The new tables and columns of the migration `0007_teams_assignment` stay. The database is ahead of the image `0.15.0`, so read the release notes of the helpdesk before you roll back.
 
 ## Upgrade from v0.21.x to v0.22.0
 
@@ -186,7 +201,7 @@ The release `v0.19.0` changes the helpdesk image from `0.8.0` to `0.12.0`. The n
 
 1. Get the files of the release `v0.19.0`.
 2. Run `docker compose pull` and `docker compose up -d`. The helpdesk runs the migrations `0005_sla` and `0006_web_form`. The SLA variables `HELPDESK_SLA_POLL_INTERVAL` and `HELPDESK_SLA_BATCH_SIZE` are optional.
-3. Give the role `helpdesk:admin` to the users who change the SLA policies. The first way is the command `docker compose exec identity /identity assign-role <email> helpdesk:admin` (identity `0.11.0` or later). The second way is the operation `UserRoles_assign` of identity. No user has the role after the upgrade. The UI asks for the scope `helpdesk:sla_policy:write`, so a user with no such role cannot open the page `/settings/sla`.
+3. Give the role `helpdesk:admin` to the users who change the SLA policies. The first way is the command `docker compose exec identity /identity assign-role <email> helpdesk:admin` (identity `0.11.0` or later). The second way is the operation `UserRoles_assign` of identity. No user has the role after the upgrade. The UI asks for the scope `helpdesk:sla_policy:write`, so a user with no such role cannot open the page `/settings/sla`. From the helpdesk image `0.16.0`, the role `helpdesk:admin` also has the scope `helpdesk:team:write`. It is for the users who create, change, and delete teams and change their members. The role `support_agent` has no such scope.
 4. To turn on the web form, make the key, set `HELPDESK_WEBFORM_KEY_FILE` and the optional variables, and run `docker compose -f compose.yaml -f compose.webform.yaml up -d` (see ["Web form in the helpdesk"](helpdesk.md#web-form-in-the-helpdesk)).
 
 ### Roll back to v0.18.x
