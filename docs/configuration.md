@@ -5,6 +5,7 @@ This page tells how to configure the Compose base, and gives its ports, networks
 ## Contents
 
 - [Configuration](#configuration)
+- [Names](#names)
 - [Ports](#ports)
 - [Networks](#networks)
 - [Telemetry](#telemetry)
@@ -91,6 +92,114 @@ Each image has an exact version tag in `compose.yaml`. No image uses `latest`.
 Each container has `no-new-privileges` and `cap_drop: [ALL]`. `postgres` and `valkey` add only the capabilities that their image entrypoints need to change the owner of the data folder and to start the server as a non-root user. No container has a resource limit. Set one for your host if you need it.
 
 Grafana does not send requests to third parties. The news feed, Gravatar, the plugin admin page, and the feedback links are off.
+
+## Names
+
+The deploy docs use the name of the variable in `.env`. A service reads a different name for some variables. `compose.yaml` and the override files `compose.*.yaml` map the `.env` name to the name in the service. The table gives each mapped variable. Set the `.env` name. Do not set the name in the service in `.env`.
+
+A variable can be a part of a longer value. For a `_URLENCODED` password, the row gives the key of the database URL. The password is the password part of that URL. Each service docs page names the variables of its service with the `.env` name. The service docs of other repositories use the name in the service.
+
+`IDENTITY_CLIENTS_PATH` and `IDENTITY_CLIENTS_FILE` are two different variables. `IDENTITY_CLIENTS_PATH` is the path of the clients file on the host. It is a `.env` variable. `IDENTITY_CLIENTS_FILE` is the fixed path `/etc/identity/clients.yaml` in the container. `compose.yaml` sets it. Do not set it in `.env`.
+
+| `.env` name | Name in the service | Service |
+| ----------- | ------------------- | ------- |
+| `AUDIT_CLIENT_KEY_ID` | `AUDIT_CLIENT__KEY_ID` | `audit` |
+| `AUDIT_DB_PASSWORD_URLENCODED` | `AUDIT_DATABASE__URL` (password part) | `audit` |
+| `AUDIT_VALKEY_PASSWORD` | `AUDIT_VALKEY__PASSWORD` | `audit` |
+| `IDENTITY_ISSUER` | `AUDIT_AUTH__ISSUER` | `audit` |
+| `IDENTITY_ISSUER` | `AUDIT_CLIENT__ISSUER` | `audit` |
+| `POSTGRES_PASSWORD` | `BACKUP_DB_PASSWORD` | `backup-restore` |
+| `POSTGRES_USER` | `BACKUP_DB_USER` | `backup-restore` |
+| `AUDIT_STREAM_RETENTION` | `EMAIL_RETENTION__AUDIT_STREAM__PERIOD` | `email` |
+| `EMAIL_CLIENT_KEY_ID` | `EMAIL_CLIENT__KEY_ID` | `email` |
+| `EMAIL_DB_PASSWORD_URLENCODED` | `EMAIL_DATABASE__URL` (password part) | `email` |
+| `EMAIL_INBOUND_ENABLED` | `EMAIL_INBOUND__ENABLED` | `email` |
+| `EMAIL_INBOUND_MAX_MESSAGE_BYTES` | `EMAIL_INBOUND__MAX_MESSAGE_BYTES` | `email` |
+| `EMAIL_INBOUND_MESSAGES_RETENTION` | `EMAIL_RETENTION__INBOUND_MESSAGES__PERIOD` | `email` |
+| `EMAIL_PROVIDER_NOTIFICATIONS_RETENTION` | `EMAIL_RETENTION__PROVIDER_NOTIFICATIONS__PERIOD` | `email` |
+| `EMAIL_SECRETS_MASTER_KEY_ID` | `EMAIL_SECRETS__MASTER_KEY_ID` | `email` |
+| `EMAIL_SES_ACCESS_KEY_ID` | `EMAIL_SES__ACCESS_KEY_ID` | `email` |
+| `EMAIL_SES_CONFIGURATION_SET` | `EMAIL_SES__CONFIGURATION_SET` | `email` |
+| `EMAIL_SES_INBOUND_S3_BUCKET` | `EMAIL_SES__INBOUND__S3_BUCKET` | `email` |
+| `EMAIL_SES_INBOUND_S3_PREFIX` | `EMAIL_SES__INBOUND__S3_PREFIX` | `email` |
+| `EMAIL_SES_INBOUND_S3_REGION` | `EMAIL_SES__INBOUND__S3_REGION` | `email` |
+| `EMAIL_SES_MAX_MESSAGE_BYTES` | `EMAIL_SES__MAX_MESSAGE_BYTES` | `email` |
+| `EMAIL_SES_REGION` | `EMAIL_SES__REGION` | `email` |
+| `EMAIL_SES_SNS_MAX_AGE` | `EMAIL_SES__SNS__MAX_AGE` | `email` |
+| `EMAIL_SES_SNS_TOPIC_ARNS` | `EMAIL_SES__SNS__TOPIC_ARNS` | `email` |
+| `EMAIL_SMTP_ALLOW_INSECURE` | `EMAIL_SMTP__ALLOW_INSECURE` | `email` |
+| `EMAIL_SMTP_HELO_NAME` | `EMAIL_SMTP__HELO_NAME` | `email` |
+| `EMAIL_SMTP_HOST` | `EMAIL_SMTP__HOST` | `email` |
+| `EMAIL_SMTP_PORT` | `EMAIL_SMTP__PORT` | `email` |
+| `EMAIL_SMTP_TIMEOUT` | `EMAIL_SMTP__TIMEOUT` | `email` |
+| `EMAIL_SMTP_TLS` | `EMAIL_SMTP__TLS` | `email` |
+| `EMAIL_SMTP_USERNAME` | `EMAIL_SMTP__USERNAME` | `email` |
+| `EMAIL_TRUSTED_PROXIES` | `EMAIL_HTTP__TRUSTED_PROXIES` | `email` |
+| `EMAIL_VALKEY_PASSWORD` | `EMAIL_VALKEY__PASSWORD` | `email` |
+| `IDENTITY_ISSUER` | `EMAIL_AUTH__INTROSPECT__ISSUER` | `email` |
+| `IDENTITY_ISSUER` | `EMAIL_AUTH__ISSUER` | `email` |
+| `IDENTITY_ISSUER` | `EMAIL_CLIENT__ISSUER` | `email` |
+| `AUDIT_STREAM_RETENTION` | `EVENTS_RETENTION__AUDIT_STREAM__PERIOD` | `events` |
+| `EVENTS_CLIENT_KEY_ID` | `EVENTS_CLIENT__KEY_ID` | `events` |
+| `EVENTS_DB_PASSWORD_URLENCODED` | `EVENTS_DATABASE__URL` (password part) | `events` |
+| `EVENTS_SECRETS_MASTER_KEY_ID` | `EVENTS_SECRETS__MASTER_KEY_ID` | `events` |
+| `EVENTS_VALKEY_PASSWORD` | `EVENTS_VALKEY__PASSWORD` | `events` |
+| `EVENTS_WEBHOOKS_ALLOWED_TARGET_CIDRS` | `EVENTS_WEBHOOKS__ALLOWED_TARGET_CIDRS` | `events` |
+| `EVENTS_WEBHOOKS_ALLOW_INSECURE_HTTP` | `EVENTS_WEBHOOKS__ALLOW_INSECURE_HTTP` | `events` |
+| `EVENTS_WEBHOOKS_ALLOW_PRIVATE_TARGETS` | `EVENTS_WEBHOOKS__ALLOW_PRIVATE_TARGETS` | `events` |
+| `IDENTITY_ISSUER` | `EVENTS_AUTH__ISSUER` | `events` |
+| `IDENTITY_ISSUER` | `EVENTS_CLIENT__ISSUER` | `events` |
+| `GRAFANA_ADMIN_PASSWORD` | `GF_SECURITY_ADMIN_PASSWORD` | `grafana` |
+| `GRAFANA_ADMIN_USER` | `GF_SECURITY_ADMIN_USER` | `grafana` |
+| `GRAFANA_SECRET_KEY` | `GF_SECURITY_SECRET_KEY` | `grafana` |
+| `AUDIT_STREAM_RETENTION` | `HELPDESK_RETENTION__AUDIT_STREAM__PERIOD` | `helpdesk` |
+| `HELPDESK_CLIENT_KEY_ID` | `HELPDESK_CLIENT__KEY_ID` | `helpdesk` |
+| `HELPDESK_DB_PASSWORD_URLENCODED` | `HELPDESK_DATABASE__URL` (password part) | `helpdesk` |
+| `HELPDESK_EMAIL_FROM` | `HELPDESK_EMAIL__FROM` | `helpdesk` |
+| `HELPDESK_EMAIL_FROM_NAME` | `HELPDESK_EMAIL__FROM_NAME` | `helpdesk` |
+| `HELPDESK_INBOUND_ADDRESSES` | `HELPDESK_INBOUND__ADDRESSES` | `helpdesk` |
+| `HELPDESK_INBOUND_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR` | `HELPDESK_INBOUND__MAX_NEW_TICKETS_PER_SENDER_PER_HOUR` | `helpdesk` |
+| `HELPDESK_INBOUND_MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR` | `HELPDESK_INBOUND__MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR` | `helpdesk` |
+| `HELPDESK_MCP_ALLOWED_ORIGINS` | `HELPDESK_MCP__ALLOWED_ORIGINS` | `helpdesk` |
+| `HELPDESK_SLA_BATCH_SIZE` | `HELPDESK_SLA__BATCH_SIZE` | `helpdesk` |
+| `HELPDESK_SLA_POLL_INTERVAL` | `HELPDESK_SLA__POLL_INTERVAL` | `helpdesk` |
+| `HELPDESK_TRUSTED_PROXIES` | `HELPDESK_HTTP__TRUSTED_PROXIES` | `helpdesk` |
+| `HELPDESK_VALKEY_PASSWORD` | `HELPDESK_VALKEY__PASSWORD` | `helpdesk` |
+| `HELPDESK_WEBFORM_ALLOWED_ORIGINS` | `HELPDESK_WEBFORM__ALLOWED_ORIGINS` | `helpdesk` |
+| `HELPDESK_WEBFORM_CHALLENGE_IP_LIMIT_PER_MINUTE` | `HELPDESK_WEBFORM__CHALLENGE_IP_LIMIT_PER_MINUTE` | `helpdesk` |
+| `HELPDESK_WEBFORM_CHALLENGE_MAX_NUMBER` | `HELPDESK_WEBFORM__CHALLENGE_MAX_NUMBER` | `helpdesk` |
+| `HELPDESK_WEBFORM_CHALLENGE_TTL` | `HELPDESK_WEBFORM__CHALLENGE_TTL` | `helpdesk` |
+| `HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_HOUR` | `HELPDESK_WEBFORM__MAX_NEW_TICKETS_PER_HOUR` | `helpdesk` |
+| `HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR` | `HELPDESK_WEBFORM__MAX_NEW_TICKETS_PER_SENDER_PER_HOUR` | `helpdesk` |
+| `HELPDESK_WEBFORM_SUBMIT_IP_LIMIT_PER_HOUR` | `HELPDESK_WEBFORM__SUBMIT_IP_LIMIT_PER_HOUR` | `helpdesk` |
+| `IDENTITY_ISSUER` | `HELPDESK_AUTH__INTROSPECT__ISSUER` | `helpdesk` |
+| `IDENTITY_ISSUER` | `HELPDESK_AUTH__ISSUER` | `helpdesk` |
+| `IDENTITY_ISSUER` | `HELPDESK_CLIENT__ISSUER` | `helpdesk` |
+| `AUDIT_STREAM_RETENTION` | `IDENTITY_RETENTION__AUDIT_STREAM__PERIOD` | `identity` |
+| `IDENTITY_DB_PASSWORD_URLENCODED` | `IDENTITY_DATABASE__URL` (password part) | `identity` |
+| `IDENTITY_EMAIL_FROM` | `IDENTITY_EMAIL__FROM` | `identity` |
+| `IDENTITY_EMAIL_FROM_NAME` | `IDENTITY_EMAIL__FROM_NAME` | `identity` |
+| `IDENTITY_GOOGLE_ALLOWED_DOMAINS` | `IDENTITY_IDP__GOOGLE__ALLOWED_DOMAINS` | `identity` |
+| `IDENTITY_GOOGLE_CLIENT_ID` | `IDENTITY_IDP__GOOGLE__CLIENT_ID` | `identity` |
+| `IDENTITY_MASTER_KEY_ID` | `IDENTITY_SECRETS__MASTER_KEY_ID` | `identity` |
+| `IDENTITY_MICROSOFT_CLIENT_ID` | `IDENTITY_IDP__MICROSOFT__CLIENT_ID` | `identity` |
+| `IDENTITY_MICROSOFT_TENANT` | `IDENTITY_IDP__MICROSOFT__TENANT` | `identity` |
+| `IDENTITY_TRUSTED_PROXIES` | `IDENTITY_HTTP__TRUSTED_PROXIES` | `identity` |
+| `IDENTITY_VALKEY_PASSWORD` | `IDENTITY_VALKEY__PASSWORD` | `identity` |
+| `IDENTITY_WEBAUTHN_RP_NAME` | `IDENTITY_WEBAUTHN__RP_NAME` | `identity` |
+| `AUDIT_STREAM_RETENTION` | `PAGER_RETENTION__AUDIT_STREAM__PERIOD` | `pager` |
+| `IDENTITY_ISSUER` | `PAGER_AUTH__INTROSPECT__ISSUER` | `pager` |
+| `IDENTITY_ISSUER` | `PAGER_AUTH__ISSUER` | `pager` |
+| `IDENTITY_ISSUER` | `PAGER_CLIENT__ISSUER` | `pager` |
+| `PAGER_CLIENT_KEY_ID` | `PAGER_CLIENT__KEY_ID` | `pager` |
+| `PAGER_DB_PASSWORD_URLENCODED` | `PAGER_DATABASE__URL` (password part) | `pager` |
+| `PAGER_EMAIL_FROM` | `PAGER_EMAIL__FROM` | `pager` |
+| `PAGER_SECRETS_MASTER_KEY_ID` | `PAGER_SECRETS__MASTER_KEY_ID` | `pager` |
+| `PAGER_VALKEY_PASSWORD` | `PAGER_VALKEY__PASSWORD` | `pager` |
+| `PAGER_WEBHOOKS_ALLOWED_CIDRS` | `PAGER_WEBHOOKS__ALLOWED_CIDRS` | `pager` |
+| `PAGER_WEBHOOKS_ALLOW_INSECURE_HTTP` | `PAGER_WEBHOOKS__ALLOW_INSECURE_HTTP` | `pager` |
+| `PAGER_WEBHOOKS_ALLOW_PRIVATE_TARGETS` | `PAGER_WEBHOOKS__ALLOW_PRIVATE_TARGETS` | `pager` |
+| `PAGER_WEBHOOKS_TIMEOUT` | `PAGER_WEBHOOKS__TIMEOUT` | `pager` |
 
 ## Ports
 

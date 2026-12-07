@@ -68,7 +68,7 @@ PostgreSQL, Valkey, and Grafana read the admin password at the first start of an
 
 - PostgreSQL: `docker compose exec postgres psql -U postgres -c "ALTER ROLE postgres PASSWORD '<new>'"`.
 - Valkey: `docker compose exec -e REDISCLI_AUTH=<old> valkey valkey-cli ACL SETUSER default '><new>'`. Then run `ACL SAVE` the same way. Then remove the old password with `ACL SETUSER default '<old'`, where `old` is the old password.
-- Grafana: `docker compose exec grafana grafana cli admin reset-admin-password <new>`.
+- Grafana: set the new value in `.env`, run `docker compose up -d grafana`, and run `docker compose exec grafana sh -c 'grafana cli admin reset-admin-password "$GF_SECURITY_ADMIN_PASSWORD"'`. This keeps the password out of the shell history.
 
 To change the password of a service, change the two values in `.env` and run both provisioning services again (see ["Add a service"](clients.md#add-a-service), step 6). Then restart the service.
 
@@ -106,7 +106,7 @@ An old volume `postgres-data` of the same Compose project name keeps the old pas
 
 The backups have password hashes and wrapped secrets. They are encrypted with `age`. The host keeps only the public key (the recipient). A thief of the host cannot read a backup that he copies to another place.
 
-1. Make the key pair in a folder of your own. The image runs as the user `65532`, so `--user "$(id -u)"` makes the identity file belong to you:
+1. Make the key pair in a folder of your own (a new install does this in [step 4 of the install procedure](install.md#step-4-make-the-secrets)). The image runs as the user `65532`, so `--user "$(id -u)"` makes the identity file belong to you:
 
    ```sh
    install -d -m 0700 backup-keys

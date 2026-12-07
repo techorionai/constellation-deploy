@@ -41,7 +41,7 @@ The command `install -d -m 0700` does not change the mode of a folder that exist
 - On Linux, give the file to the container user and make it read-only: `sudo chown 65532:65532 secrets/identity-master-key` and `chmod 0400 secrets/identity-master-key`. Then only the container user (and root) can read the key.
 - Use the fallback `chmod 0444 secrets/identity-master-key` only where you cannot change the owner, for example Docker Desktop. Each user of the host who can open the file can then read the key. The mode `0700` of the folder `secrets/` is the only control. Check that the folder has this mode.
 - Git ignores `secrets/`.
-- Keep a copy of the key in a safe place. If the key is lost, all signing keys and secrets in the database are unreadable. This includes the client secrets of Google and Microsoft. Identity then stops at the start with a message. The operator runs `identity rotate-signing-keys --force` to make new signing keys.
+- Keep a copy of the key in a safe place. If the key is lost, all signing keys and secrets in the database are unreadable. This includes the client secrets of Google and Microsoft. Identity then stops at the start with a message. The operator runs the command `docker compose run --rm --no-deps identity rotate-signing-keys --force` to make new signing keys. It is the `rotate-signing-keys --force` command of identity.
 
 ### Issuer, port, and clients file
 
@@ -57,7 +57,7 @@ The command `install -d -m 0700` does not change the mode of a folder that exist
 - An admin with no MFA must set up TOTP or register a passkey at the next login. This rule is on by default. The Compose file does not pass `IDENTITY_MFA__REQUIRE_FOR_ADMINS` to the container, so you cannot change the rule in `.env`. The service seals the TOTP secrets with the master key of identity. After the upgrade, each admin must set up TOTP or register a passkey at once. Until then, a person who knows the password of the admin can set up the second factor.
 - To remove the TOTP factor, the recovery codes, and all passkeys of a user who lost the device and the recovery codes, or a user with passkeys only (such a user has no recovery codes), run `docker compose exec identity /identity reset-mfa <email>`. Before you run it, check the identity of the requester outside the service, for example in person or by a call. After the reset, the password alone gives a login and a new second factor. The user must set up TOTP or register a passkey at once.
 - Users can register passkeys on the page `/account/passkeys`. The RP ID of a passkey is the host of `IDENTITY_ISSUER`. For a local use, set `IDENTITY_ISSUER` to `http://localhost:8080`, not `http://127.0.0.1:8080`. An issuer with an IP address as host turns passkeys off. Then the hosted passkey pages give 404, and a stored passkey does not count as a second factor. A change of the issuer host makes all stored passkeys useless. Warning: do not change the issuer host to an IP address after users registered passkeys. A user with passkeys only can then log in with the password alone. An admin with passkeys only can then set up TOTP after a login with the password alone. Before you change the issuer host, tell the users to register TOTP or a second passkey. See also "Lock-out warning". The setting `IDENTITY_WEBAUTHN__ENABLED` (default `true`) turns passkeys off. The Compose file does not pass it to the container, so you cannot change it in `.env`.
-- The command `identity invite` sends the invite email through the email service at `http://email:8080`. `compose.yaml` sets `IDENTITY_EMAIL__URL` and `IDENTITY_EMAIL__ALLOW_INSECURE_HTTP`, as for the other internal clients. `IDENTITY_EMAIL__FROM` comes from `IDENTITY_EMAIL_FROM` in `.env`. The default is `no-reply@example.com`. The domain `example.com` cannot send real mail, so set your own address. `IDENTITY_EMAIL__FROM_NAME` comes from `IDENTITY_EMAIL_FROM_NAME`. The default is `Constellation`. Only the command `invite` reads these values, and it checks them. The service `identity` does not check them at the start, and it does not depend on the email service. See ["Add users and agents"](#add-users-and-agents).
+- The `invite` command of identity (see [Invite a person](#invite-a-person)) sends the invite email through the email service at `http://email:8080`. `compose.yaml` sets `IDENTITY_EMAIL__URL` and `IDENTITY_EMAIL__ALLOW_INSECURE_HTTP`, as for the other internal clients. `IDENTITY_EMAIL__FROM` comes from `IDENTITY_EMAIL_FROM` in `.env`. The default is `no-reply@example.com`. The domain `example.com` cannot send real mail, so set your own address. `IDENTITY_EMAIL__FROM_NAME` comes from `IDENTITY_EMAIL_FROM_NAME`. The default is `Constellation`. Only the command `invite` reads these values, and it checks them. The service `identity` does not check them at the start, and it does not depend on the email service. See ["Add users and agents"](#add-users-and-agents).
 - `secrets/identity-clients.yaml` is the clients file. The script `scripts/new-service-client.sh` writes it (see ["Service clients"](clients.md#service-clients)). Identity reads it only at the start, so restart `identity` after each change.
 - The `AllowInsecureHTTP` options of the services that call identity are for local Compose only (see ["Add a service"](clients.md#add-a-service)). Production uses `https` and keeps the options `false`.
 
@@ -88,6 +88,8 @@ Identity can log users in with a Google account or a Microsoft work account. Thi
    read -rs S && printf '%s\n' "$S" | docker compose exec -T identity /identity set-idp-secret google
    unset S
    ```
+
+   On Git Bash for Windows, put `MSYS_NO_PATHCONV=1` before the command (see the [Git Bash note](install.md#windows-notes)).
 
    Use `microsoft` in place of `google` for Microsoft. The command prints `stored`. It exits with code 2 if the secret is empty, or if the provider name is wrong. `printf` is a Bash built-in, so the value is on no process command line, and it stays out of the shell history. The option `-T` is necessary, because the command reads stdin.
 
@@ -134,24 +136,28 @@ At the first start, identity writes one log record with the message `identity: f
 docker compose exec identity /identity setup-link
 ```
 
+On Git Bash for Windows, put `MSYS_NO_PATHCONV=1` before the command (see the [Git Bash note](install.md#windows-notes)).
+
 The command prints the link and deletes the earlier unused links. Run it again to get a new link. If an admin exists, it prints an error. Do not put the link in a log, a ticket, or a chat.
 
-The first admin has the role `identity:admin` only. To use the helpdesk UI, give the admin a helpdesk role. Run the command after the service `helpdesk` is `healthy`, because the role must be in the manifest that the helpdesk published:
+The install procedure has these commands in [step 7](install.md#step-7-make-the-first-admin) and [step 8](install.md#step-8-give-the-admin-a-helpdesk-role). The first admin has the role `identity:admin` only. To use the helpdesk UI, give the admin a helpdesk role. Run the command after the service `helpdesk` is `healthy`, because the role must be in the manifest that the helpdesk published:
 
 ```sh
 docker compose exec identity /identity assign-role <admin email> helpdesk:admin
 ```
 
+On Git Bash for Windows, put `MSYS_NO_PATHCONV=1` before the command (see the [Git Bash note](install.md#windows-notes)).
+
 The command prints `assigned`, or `already assigned` if the user has the role. It exits with 1 and prints the reason if the user or the role does not exist. The command `list-roles <email>` shows the roles of a user. On Git Bash for Windows, put `MSYS_NO_PATHCONV=1` before the command, because Git Bash changes an argument that starts with `/`.
 
 ## Add users and agents
 
-An admin adds a person with the command `identity invite`. Identity makes the user and an invite, gives the role, and sends the invite email through the email service. The person opens the link in the email and sets a password. Run the commands on the host of the stack, in the folder of the Compose files.
+An admin adds a person with the `invite` command of identity (see [Invite a person](#invite-a-person)). Identity makes the user and an invite, gives the role, and sends the invite email through the email service. The person opens the link in the email and sets a password. Run the commands on the host of the stack, in the folder of the Compose files.
 
 ### Before you start
 
 - The stack runs, and the services `identity` and `email` are `healthy`.
-- An email admin made a sender rule of the app `identity` for the address of `IDENTITY_EMAIL_FROM` (see ["Issuer, port, and clients file"](#issuer-port-and-clients-file)). The rule has the kind `address`:
+- An email admin made a sender rule of the app `identity` for the address of `IDENTITY_EMAIL_FROM` ([step 9 of the install procedure](install.md#step-9-make-the-sender-rules) does it, and see ["Issuer, port, and clients file"](#issuer-port-and-clients-file)). The rule has the kind `address`:
 
   ```sh
   docker compose run --rm --no-deps -T email sender-rules create --app identity --kind address --value <IDENTITY_EMAIL_FROM>
@@ -166,10 +172,11 @@ An admin adds a person with the command `identity invite`. Identity makes the us
 docker compose exec identity /identity invite <email> [<app>:<role>]
 ```
 
+On Git Bash for Windows, put `MSYS_NO_PATHCONV=1` before the command (see the [Git Bash note](install.md#windows-notes)).
+
 - `<email>` is the address of the person.
 - `<app>:<role>` is a role from the table in ["Roles"](#roles). The argument is optional. Without it, the user has only the role `identity:user`. All users hold this role, and the command writes no role row for it.
 - Put the options before the email. `--name <name>` sets the display name. The default is the text of the email before `@`. `--timeout <duration>` sets the time limit of the whole command. The default is `60s`. `--print-link` prints the link and sends no email (see ["No email service"](#no-email-service)).
-- On Git Bash for Windows, put `MSYS_NO_PATHCONV=1` before the command.
 - The link expires after `IDENTITY_INVITE__TTL`. The default is 72 hours.
 - If the command makes an error before it makes the user, no user exists. If the send fails, the user and the invite stay. After you fix the cause, run the same command again. The result is `invited again`. A new run sends a new link, and the old link stops working.
 
@@ -218,6 +225,8 @@ docker compose exec identity /identity list-roles <email>
 docker compose exec identity /identity revoke-role <email> <app>:<role>
 ```
 
+On Git Bash for Windows, put `MSYS_NO_PATHCONV=1` before the command (see the [Git Bash note](install.md#windows-notes)).
+
 Use `assign-role` for a user with the status `active`, because `invite` refuses such a user. `list-roles` shows the roles of the user. `revoke-role` removes one role.
 
 ### Agents
@@ -233,6 +242,8 @@ Use `--print-link` when the email service is not available:
 ```sh
 docker compose exec identity /identity invite --print-link <email> [<app>:<role>]
 ```
+
+On Git Bash for Windows, put `MSYS_NO_PATHCONV=1` before the command (see the [Git Bash note](install.md#windows-notes)).
 
 The command prints the link and sends no email. The link is a credential. Give it to the person through a safe channel. Do not put it in a ticket, a chat, or a log.
 
