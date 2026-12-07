@@ -22,6 +22,8 @@
 # HELPDESK_DATABASE__MAX_CONNS in compose.yaml is 13 or more. docker compose config works with compose.webform.yaml.
 # Check 19: if compose.yaml has a service valkey, its command has --save "", --appendfsync everysec,
 # --no-appendfsync-on-rewrite yes, and --latency-monitor-threshold 100.
+# Check 20: in .env.example, IDENTITY_VALKEY_CALL_TIMEOUT is empty or a duration from 500ms to 8s. A commented line
+# counts as not set.
 # Each failed check prints "ERROR: <check>: <file or value>". The exit code is 1.
 set -u
 
@@ -649,6 +651,27 @@ if [ -f "$compose_file" ] && [ -f "$example_file" ] && grep -qE '^  valkey:' "$c
   valkey_has_pair --appendfsync everysec || fail valkey-persistence '--appendfsync everysec'
   valkey_has_pair --no-appendfsync-on-rewrite yes || fail valkey-persistence '--no-appendfsync-on-rewrite yes'
   valkey_has_pair --latency-monitor-threshold 100 || fail valkey-persistence '--latency-monitor-threshold 100'
+fi
+
+# 20. The Valkey call limit of identity in .env.example (plan 041). Empty, or a duration from 500ms to 8s, the same range
+# as the start check of identity. A commented line counts as not set.
+if [ -f "$example_file" ]; then
+  valkey_timeout="$(example_value IDENTITY_VALKEY_CALL_TIMEOUT)"
+  if [ -n "$valkey_timeout" ]; then
+    timeout_ok=0
+    if [[ "$valkey_timeout" =~ ^([0-9]{1,5})(ms|s)$ ]]; then
+      timeout_number="$((10#${BASH_REMATCH[1]}))"
+      if [ "${BASH_REMATCH[2]}" = "s" ]; then
+        timeout_number="$((timeout_number * 1000))"
+      fi
+      if [ "$timeout_number" -ge 500 ] && [ "$timeout_number" -le 8000 ]; then
+        timeout_ok=1
+      fi
+    fi
+    if [ "$timeout_ok" -ne 1 ]; then
+      fail identity-valkey "IDENTITY_VALKEY_CALL_TIMEOUT is '$valkey_timeout'. It must be a duration from 500ms to 8s, for example 500ms or 5s"
+    fi
+  fi
 fi
 
 if [ "$failed" -ne 0 ]; then

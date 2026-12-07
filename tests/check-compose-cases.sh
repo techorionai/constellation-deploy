@@ -261,6 +261,24 @@ fi
 rm -rf "$tmp"
 tmp=""
 
+# Plan 041 U1 and U2: IDENTITY_VALKEY_CALL_TIMEOUT. Not set: the default 5s. Set: the value.
+tmp="$(mktemp -d)"
+cp "$repo_root/tests/smoke.env" "$tmp/env"
+u41_ok=1
+printf '%s
+' "$(email_config "$tmp/env")" | grep -qF 'IDENTITY_VALKEY_CALL_TIMEOUT: 5s' || { echo "FAIL: 041-U1: identity has no IDENTITY_VALKEY_CALL_TIMEOUT: 5s with the variable not set"; u41_ok=0; }
+printf 'IDENTITY_VALKEY_CALL_TIMEOUT=7s
+' >> "$tmp/env"
+printf '%s
+' "$(email_config "$tmp/env")" | grep -qF 'IDENTITY_VALKEY_CALL_TIMEOUT: 7s' || { echo "FAIL: 041-U2: identity has no IDENTITY_VALKEY_CALL_TIMEOUT: 7s with the variable set"; u41_ok=0; }
+if [ "$u41_ok" -eq 1 ]; then
+  echo "ok: 041-U1, 041-U2: the identity Valkey call limit has the default 5s and takes the value of the env file"
+else
+  failed=1
+fi
+rm -rf "$tmp"
+tmp=""
+
 # Plan 016 U4: EMAIL_TRUSTED_PROXIES maps to EMAIL_HTTP__TRUSTED_PROXIES.
 tmp="$(mktemp -d)"
 cp "$repo_root/tests/smoke.env" "$tmp/env"
