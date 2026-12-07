@@ -50,6 +50,7 @@ The table gives the page of each section of the earlier single file `docs/compos
 | Change an admin password | [operations.md](operations.md#change-an-admin-password) |
 | Backup and restore | [operations.md](operations.md#backup-and-restore) |
 | Upgrade | [upgrades.md](upgrades.md#upgrade) |
+| Upgrade from v0.21.x to v0.22.0 | [upgrades.md](upgrades.md#upgrade-from-v021x-to-v0220) |
 | Upgrade from v0.20.x to v0.21.0 | [upgrades.md](upgrades.md#upgrade-from-v020x-to-v0210) |
 | Upgrade from v0.20.x to v0.20.6 | [upgrades.md](upgrades.md#upgrade-from-v020x-to-v0206) |
 | Upgrade from v0.20.x to v0.20.5 | [upgrades.md](upgrades.md#upgrade-from-v020x-to-v0205) |

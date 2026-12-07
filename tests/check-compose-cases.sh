@@ -952,7 +952,7 @@ install_steps() {
 install_keys() {
   local key section
   section="$(tr -d '\r' < "$1" | awk '/^## Troubleshooting/ {on = 1; next} /^## / {on = 0} on && /^\|/ {print}')"
-  for key in 'unhealthy' 'change-me' 'chown' 'redirect_uri' 'sender_not_allowed' 'identity-clients.yaml' 'port is already allocated' 'password authentication failed' 'Grafana' 'GRAFANA_ADMIN_PASSWORD' 'sender-rules' 'invite'; do
+  for key in 'unhealthy' 'change-me' 'chown' 'redirect_uri' 'sender_not_allowed' 'identity-clients.yaml' 'port is already allocated' 'password authentication failed' 'Grafana' 'GRAFANA_ADMIN_PASSWORD' 'sender-rules' 'invite' 'No help desk role'; do
     printf '%s\n' "$section" | grep -qF "$key" || { echo "FAIL: 037-U3: no table row has the key: $key"; return 1; }
   done
 }
@@ -1128,6 +1128,135 @@ u035_u6 "$fx/install.md" > /dev/null && { echo "FAIL: 037-U10: 035-U6 passes on 
 rm -rf "$fx"
 tmp=""
 [ "$u037_ok" -eq 1 ] && echo "ok: 037-U10: 035-U6 finds keygen in the secrets block" || failed=1
+
+
+# Plan 038: the first use path (TOTP or a passkey, "No help desk role") and the image tags.
+# u038_section <file> <heading prefix>: the text of a section that starts at the heading and ends at the next heading.
+u038_section() {
+  tr -d '\r' < "$1" | awk -v P="$2" '
+    /^[ \t]*```/ { fence = !fence }
+    !fence && /^#+ / { on = (index($0, P) > 0 && index($0, P) <= 6); next }
+    on { print }'
+}
+
+# u038_has <label> <text> <phrase>...: each phrase is in the text.
+u038_has() {
+  local label="$1" text="$2" p
+  shift 2
+  for p in "$@"; do
+    printf '%s\n' "$text" | grep -qF -- "$p" || { echo "FAIL: $label: no text: $p"; return 1; }
+  done
+}
+
+# u038_step7 <install.md>: 038-U1 (install.md part).
+u038_step7() {
+  u038_has 038-U1 "$(u038_section "$1" '### Step 7.')" 'TOTP or a passkey' 'Continue' 'passkeys page' 'two passkeys'
+}
+
+# u038_step8 <install.md>: 038-U2.
+u038_step8() {
+  u038_has 038-U2 "$(u038_section "$1" '### Step 8.')" 'after the admin finished step 7'
+}
+
+# u038_tags <root>: 038-U5. Each image tag and tag link of identity and helpdesk in README.md and docs/*.md
+# (not docs/upgrades.md) is the version in compose.yaml.
+u038_tags() {
+  local root="$1" app ver f m found bad=0
+  for app in identity helpdesk; do
+    ver="$(tr -d '\r' < "$root/compose.yaml" | sed -n "s#^[[:space:]]*image: ghcr\.io/techorionai/constellation-$app:\([0-9][0-9.]*\)\$#\1#p" | head -n 1)"
+    [ -n "$ver" ] || { echo "FAIL: 038-U5: no $app image version in compose.yaml"; return 1; }
+    for f in "$root/README.md" "$root"/docs/*.md; do
+      [ "$(basename "$f")" = "upgrades.md" ] && continue
+      found="$(tr -d '\r' < "$f" | grep -oE "constellation-$app(:[0-9][0-9.]*|/(blob|tree)/v[0-9][0-9.]*)|$app image (is |tag is |at )?\`[0-9][0-9.]*\`" || true)"
+      [ -n "$found" ] || continue
+      while IFS= read -r m; do
+        case "$m" in
+          *":$ver" | *"/v$ver" | *"\`$ver\`") ;;
+          *) echo "FAIL: 038-U5: $f: $m is not the version $ver of compose.yaml"; bad=1 ;;
+        esac
+      done <<< "$found"
+    done
+  done
+  return "$bad"
+}
+
+# 038-U1: step 7 and the First admin section name TOTP or a passkey. Two fixtures fail.
+u038_ok=1
+u038_step7 "$repo_root/docs/install.md" || u038_ok=0
+u038_has 038-U1 "$(u038_section "$repo_root/docs/identity.md" '### First admin')" 'TOTP or a passkey' 'two passkeys' || u038_ok=0
+fx="$(mktemp -d)"
+tmp="$fx"
+printf '### Step 7. Make the first admin\n\nSet up TOTP. Select Continue.\n\nYou should see: x\n' > "$fx/a.md"
+u038_step7 "$fx/a.md" > /dev/null && { echo "FAIL: 038-U1: no failure for step 7 with TOTP only"; u038_ok=0; }
+printf '### Step 7. Make the first admin\n\nSet up TOTP or a passkey. Register two passkeys. Select Continue.\n\nYou should see: x\n' > "$fx/b.md"
+u038_step7 "$fx/b.md" > /dev/null && { echo "FAIL: 038-U1: no failure for step 7 with no passkeys page"; u038_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u038_ok" -eq 1 ] && echo "ok: 038-U1: step 7 and First admin name TOTP or a passkey" || failed=1
+
+# 038-U2: step 8 comes after the setup of step 7. A fixture with the old condition fails.
+u038_ok=1
+u038_step8 "$repo_root/docs/install.md" || u038_ok=0
+fx="$(mktemp -d)"
+tmp="$fx"
+printf '### Step 8. Give the admin a helpdesk role\n\nRun it after `helpdesk` is `healthy`.\n' > "$fx/a.md"
+u038_step8 "$fx/a.md" > /dev/null && { echo "FAIL: 038-U2: no failure for the old condition of step 8"; u038_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u038_ok" -eq 1 ] && echo "ok: 038-U2: step 8 comes after step 7" || failed=1
+
+# 038-U3: the troubleshooting table has the key "No help desk role". A fixture with no row fails.
+u038_ok=1
+u038_has 038-U3 "$(u038_section "$repo_root/docs/install.md" '## Troubleshooting' | grep '^|')" 'No help desk role' 'invalid_scope' || u038_ok=0
+fx="$(mktemp -d)"
+tmp="$fx"
+printf '## Troubleshooting\n\n| a | b | c |\n| - | - | - |\n| unhealthy | x | y |\n' > "$fx/a.md"
+u038_has 038-U3 "$(u038_section "$fx/a.md" '## Troubleshooting' | grep '^|')" 'No help desk role' > /dev/null && { echo "FAIL: 038-U3: no failure for a table with no row"; u038_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u038_ok" -eq 1 ] && echo "ok: 038-U3: the troubleshooting table has a row for No help desk role" || failed=1
+
+# 038-U4: step 11 names a TOTP code or a passkey, and the ticket list.
+u038_ok=1
+u038_has 038-U4 "$(u038_section "$repo_root/docs/install.md" '### Step 11.')" 'TOTP code or a passkey' 'ticket list' || u038_ok=0
+[ "$u038_ok" -eq 1 ] && echo "ok: 038-U4: step 11 names the second factor and the ticket list" || failed=1
+
+# 038-U5: the image tags in the docs are the versions in compose.yaml. Two fixtures fail.
+u038_ok=1
+u038_tags "$repo_root" || u038_ok=0
+fx="$(mktemp -d)"
+tmp="$fx"
+mkdir -p "$fx/docs"
+printf '    image: ghcr.io/techorionai/constellation-identity:0.14.0\n    image: ghcr.io/techorionai/constellation-helpdesk:0.15.0\n' > "$fx/compose.yaml"
+: > "$fx/README.md"
+printf 'It uses the image `ghcr.io/techorionai/constellation-identity:0.13.0`.\n' > "$fx/docs/email.md"
+u038_tags "$fx" > /dev/null && { echo "FAIL: 038-U5: no failure for an old image tag"; u038_ok=0; }
+printf 'See [x](https://github.com/techorionai/constellation-helpdesk/blob/v0.14.1/docs/a.md).\n' > "$fx/docs/email.md"
+u038_tags "$fx" > /dev/null && { echo "FAIL: 038-U5: no failure for an old tag link"; u038_ok=0; }
+printf 'The identity image is `0.13.0`.
+' > "$fx/docs/email.md"
+u038_tags "$fx" > /dev/null && { echo "FAIL: 038-U5: no failure for an old tag in prose"; u038_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u038_ok" -eq 1 ] && echo "ok: 038-U5: the image tags in the docs agree with compose.yaml" || failed=1
+
+# 038-U6: helpdesk.md describes the page No help desk role. identity.md First admin names the page You are logged in.
+u038_ok=1
+u038_helpdesk() {
+  u038_has 038-U6 "$(tr -d '\r' < "$1")" 'No help desk role' 'install.md#step-8-give-the-admin-a-helpdesk-role' || return 1
+  if tr -d '\r' < "$1" | grep -qF 'gets `invalid_scope` at the login'; then echo "FAIL: 038-U6: helpdesk.md has the old invalid_scope sentence"; return 1; fi
+}
+u038_helpdesk "$repo_root/docs/helpdesk.md" || u038_ok=0
+u038_has 038-U6 "$(u038_section "$repo_root/docs/identity.md" '### First admin')" 'You are logged in' || u038_ok=0
+fx="$(mktemp -d)"
+tmp="$fx"
+printf 'A user with no helpdesk role gets `invalid_scope` at the login. No help desk role. install.md#step-8-give-the-admin-a-helpdesk-role\n' > "$fx/h.md"
+u038_helpdesk "$fx/h.md" > /dev/null && { echo "FAIL: 038-U6: no failure for the old sentence"; u038_ok=0; }
+printf '### First admin\n\nSet up TOTP or a passkey.\n' > "$fx/i.md"
+u038_has 038-U6 "$(u038_section "$fx/i.md" '### First admin')" 'You are logged in' > /dev/null && { echo "FAIL: 038-U6: no failure for First admin with no You are logged in"; u038_ok=0; }
+rm -rf "$fx"
+tmp=""
+[ "$u038_ok" -eq 1 ] && echo "ok: 038-U6: helpdesk.md and identity.md describe the first use pages" || failed=1
 
 if [ "$failed" -ne 0 ]; then
   exit 1
