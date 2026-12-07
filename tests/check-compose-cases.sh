@@ -595,35 +595,37 @@ rm -rf "$tmp"
 tmp=""
 
 # Plan 035 U6: the Git Bash blocks of docs/install.md. Plan 037 decision 12 moved the text from README.md.
-u035_ok=1
-readme="$(tr -d '\r' < "$repo_root/docs/install.md")"
-# shellcheck disable=SC2016
-for text in 'MSYS_NO_PATHCONV=1 docker compose exec identity /identity setup-link'   'MSYS_NO_PATHCONV=1 docker compose exec identity /identity assign-role '   'MSYS_NO_PATHCONV=1 docker compose exec identity /identity invite '   'MSYS_NO_PATHCONV=1 docker run --rm --user "$(id -u)" -v "$(cygpath -m "$PWD")/backup-keys:/out"'; do
-  printf '%s
-' "$readme" | grep -qF "$text" || { echo "FAIL: 035-U6: docs/install.md has no line with: $text"; u035_ok=0; }
-  # The label is in the 4 lines before the command: label, empty line, fence, command.
-  printf '%s
-' "$readme" | grep -B4 -F "$text" | grep -qF 'Git Bash on Windows' || { echo "FAIL: 035-U6: no Git Bash label before: $text"; u035_ok=0; }
-done
-# The secrets block has no keygen. The label follows the normal key pair block directly.
-printf '%s
-' "$readme" | awk '/openssl rand -base64 48 > secrets\/helpdesk-webform-key/ {on = 1} on && /^```$/ {exit} on {print}' | grep -q 'keygen'   && { echo "FAIL: 035-U6: the secrets block has keygen"; u035_ok=0; }
-printf '%s
-' "$readme" | grep -A3 'keygen --out /out/backup.agekey' | grep -qF 'Git Bash on Windows'   || { echo "FAIL: 035-U6: the label Git Bash on Windows does not follow the key pair block"; u035_ok=0; }
-[ "$u035_ok" -eq 1 ] && echo "ok: 035-U6: docs/install.md has the Git Bash blocks" || failed=1
+# The function takes the file to check. 037-U10 calls it for a fixture.
+u035_u6() {
+  local file="$1" text doc ok=1
+  doc="$(tr -d '\r' < "$file")"
+  # shellcheck disable=SC2016
+  for text in 'MSYS_NO_PATHCONV=1 docker compose exec identity /identity setup-link' \
+    'MSYS_NO_PATHCONV=1 docker compose exec identity /identity assign-role ' \
+    'MSYS_NO_PATHCONV=1 docker compose exec identity /identity invite ' \
+    'MSYS_NO_PATHCONV=1 docker run --rm --user "$(id -u)" -v "$(cygpath -m "$PWD")/backup-keys:/out"'; do
+    printf '%s\n' "$doc" | grep -qF "$text" || { echo "FAIL: 035-U6: docs/install.md has no line with: $text"; ok=0; }
+    # The label is in the 4 lines before the command: label, empty line, fence, command.
+    printf '%s\n' "$doc" | grep -B4 -F "$text" | grep -qF 'Git Bash on Windows' || { echo "FAIL: 035-U6: no Git Bash label before: $text"; ok=0; }
+  done
+  # The secrets block has no keygen. The label follows the normal key pair block directly.
+  printf '%s\n' "$doc" | awk '/openssl rand -base64 48 > secrets\/helpdesk-webform-key/ {on = 1} on && /^```$/ {exit} on {print}' | grep -q 'keygen' \
+    && { echo "FAIL: 035-U6: the secrets block has keygen"; ok=0; }
+  printf '%s\n' "$doc" | grep -A3 'keygen --out /out/backup.agekey' | grep -qF 'Git Bash on Windows' \
+    || { echo "FAIL: 035-U6: the label Git Bash on Windows does not follow the key pair block"; ok=0; }
+  [ "$ok" -eq 1 ]
+}
+u035_u6 "$repo_root/docs/install.md" && echo "ok: 035-U6: docs/install.md has the Git Bash blocks" || failed=1
 
 # Plan 035 U7: the notes in docs/install.md and the SMOKE_UP_TIMEOUT count (plan 037 decision 12).
 u035_ok=1
-printf '%s
-' "$readme" | grep -qi 'up to 15 minutes' || { echo "FAIL: 035-U7: step 6 has no Grafana note"; u035_ok=0; }
-printf '%s
-' "$readme" | grep -qF 'operations.md#troubleshooting-provision-postgres-gives-password-authentication-failed' || { echo "FAIL: 035-U7: step 6 has no troubleshooting link"; u035_ok=0; }
-[ "$(printf '%s
-' "$readme" | grep -c 'SMOKE_UP_TIMEOUT')" -ge 1 ] || { echo "FAIL: 035-U7: docs/install.md names SMOKE_UP_TIMEOUT fewer than 1 time"; u035_ok=0; }
+readme="$(tr -d '\r' < "$repo_root/docs/install.md")"
+printf '%s\n' "$readme" | grep -qi 'up to 15 minutes' || { echo "FAIL: 035-U7: step 6 has no Grafana note"; u035_ok=0; }
+printf '%s\n' "$readme" | grep -qF 'operations.md#troubleshooting-provision-postgres-gives-password-authentication-failed' || { echo "FAIL: 035-U7: step 6 has no troubleshooting link"; u035_ok=0; }
+[ "$(printf '%s\n' "$readme" | grep -c 'SMOKE_UP_TIMEOUT')" -ge 1 ] || { echo "FAIL: 035-U7: docs/install.md names SMOKE_UP_TIMEOUT fewer than 1 time"; u035_ok=0; }
 [ "$(tr -d '\r' < "$repo_root/README.md" | awk '/^## Tests/ {on = 1; next} /^## / {on = 0} on {print}' | grep -c 'SMOKE_UP_TIMEOUT')" -ge 1 ] || { echo "FAIL: 035-U7: the section Tests of README.md does not name SMOKE_UP_TIMEOUT"; u035_ok=0; }
 # shellcheck disable=SC2016
-printf '%s
-' "$readme" | grep -qF '`.gitattributes` sets LF' || { echo "FAIL: 035-U7: Windows notes have no LF rule"; u035_ok=0; }
+printf '%s\n' "$readme" | grep -qF '`.gitattributes` sets LF' || { echo "FAIL: 035-U7: Windows notes have no LF rule"; u035_ok=0; }
 [ "$u035_ok" -eq 1 ] && echo "ok: 035-U7: docs/install.md notes" || failed=1
 
 # Plan 035 U8: docs/operations.md has the troubleshooting section and the Git Bash key pair form.
@@ -1122,7 +1124,7 @@ u037_ok=1
 fx="$(mktemp -d)"
 tmp="$fx"
 tr -d '\r' < "$repo_root/docs/install.md" | sed 's|^openssl rand -base64 48 > secrets/helpdesk-webform-key$|&\nkeygen|' > "$fx/install.md"
-printf '%s\n' "$(cat "$fx/install.md")" | awk '/openssl rand -base64 48 > secrets\/helpdesk-webform-key/ {on = 1} on && /^```$/ {exit} on {print}' | grep -q 'keygen' || { echo "FAIL: 037-U10: the keygen fixture is not found by the 035-U6 check"; u037_ok=0; }
+u035_u6 "$fx/install.md" > /dev/null && { echo "FAIL: 037-U10: 035-U6 passes on the keygen fixture"; u037_ok=0; }
 rm -rf "$fx"
 tmp=""
 [ "$u037_ok" -eq 1 ] && echo "ok: 037-U10: 035-U6 finds keygen in the secrets block" || failed=1

@@ -68,7 +68,7 @@ PostgreSQL, Valkey, and Grafana read the admin password at the first start of an
 
 - PostgreSQL: `docker compose exec postgres psql -U postgres -c "ALTER ROLE postgres PASSWORD '<new>'"`.
 - Valkey: `docker compose exec -e REDISCLI_AUTH=<old> valkey valkey-cli ACL SETUSER default '><new>'`. Then run `ACL SAVE` the same way. Then remove the old password with `ACL SETUSER default '<old'`, where `old` is the old password.
-- Grafana: `docker compose exec grafana grafana cli admin reset-admin-password <new>`.
+- Grafana: set the new value in `.env`, run `docker compose up -d grafana`, and run `docker compose exec grafana sh -c 'grafana cli admin reset-admin-password "$GF_SECURITY_ADMIN_PASSWORD"'`. This keeps the password out of the shell history.
 
 To change the password of a service, change the two values in `.env` and run both provisioning services again (see ["Add a service"](clients.md#add-a-service), step 6). Then restart the service.
 

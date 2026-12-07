@@ -189,7 +189,7 @@ MSYS_NO_PATHCONV=1 docker compose exec identity /identity setup-link
 
 The link is a secret. Do not put it in a log, a ticket, or a chat. See [First admin](identity.md#first-admin).
 
-You should see: the command prints a URL that starts with `http://localhost:8080/setup`. The page of this URL asks for the email address and the password of the admin.
+You should see: the command prints a URL that starts with `http://localhost:8080/setup`. The page of this URL has 4 fields: the email address, the name, the password, and the password again. After the form, identity shows a page that sets up TOTP, and then shows 10 recovery codes one time. Keep the TOTP secret and the recovery codes in a safe place, because the admin cannot see the codes again.
 
 ### Step 8. Give the admin a helpdesk role
 
@@ -245,7 +245,7 @@ You should see: the command prints `invited`, and the invite email is in Mailpit
 
 Open the URLs in the [table of URLs](#urls). Log in to Grafana with `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD` from `.env`. To see how customers reach the help desk, see [How customers reach you](customers.md).
 
-You should see: each URL of the table opens its page. The helpdesk UI sends you to the login page of identity, and you can log in as the admin.
+You should see: each URL of the table opens its page. The helpdesk UI shows a Log in button. The button opens the login page of identity. You log in as the admin with the password and a TOTP code from the app that you set up in step 7.
 
 ### Step 12. Run the smoke test (optional)
 
@@ -283,15 +283,15 @@ Find what you see in the first column. Each row links to a longer section when o
 
 | What you see | Cause | What to do |
 | ------------ | ----- | ---------- |
-| A service is `unhealthy`, or it restarts | A password, a key file, or a value in `.env` is wrong. Or the service waits for another service. | Run `docker compose logs <service>`. Read the last lines. Fix the value that the log names. Start again with `docker compose up -d`. Grafana can need up to 15 minutes at the first start (step 6). |
-| A container stops and the log says that it refuses `change-me` or a short password | A password in `.env` is the placeholder `change-me` or has fewer than 12 characters. | Do step 3 again for the value. For `BACKUP_AGE_RECIPIENT`, do step 4. Then run `docker compose up -d`. |
-| The log says `permission denied` for a key file, or a service cannot read a key file | The owner is not `65532` or the mode is too closed (Linux), or the mode is not `0444` (Docker Desktop). | Do step 5 again. Use `sudo chown` and `chmod 0400` on Linux, or `chmod 0444` on Docker Desktop. Then run `docker compose up -d`. |
+| A service is `unhealthy`, or it restarts | A password, a key file, or a value in `.env` is wrong. Or the service waits for another service. | Run `docker compose logs <service>`. Read the last lines. Fix the value that the log names. Start again with `docker compose -f compose.yaml -f compose.webform.yaml up -d` (the `-f` options of step 6). Grafana can need up to 15 minutes at the first start (step 6). |
+| A container stops and the log says that it refuses `change-me` or a short password | A password in `.env` is the placeholder `change-me` or has fewer than 12 characters. | Do step 3 again for the value. For `BACKUP_AGE_RECIPIENT`, do step 4. Then run `docker compose -f compose.yaml -f compose.webform.yaml up -d`. |
+| The log says `permission denied` for a key file, or a service cannot read a key file | The owner is not `65532` or the mode is too closed (Linux), or the mode is not `0444` (Docker Desktop). | Do step 5 again. Use `sudo chown` and `chmod 0400` on Linux, or `chmod 0444` on Docker Desktop. Then run `docker compose -f compose.yaml -f compose.webform.yaml up -d`. |
 | The login gives a `redirect_uri` error | The host in the browser is not the host of `IDENTITY_ISSUER` or `HELPDESK_PUBLIC_BASE_URL`, or the entry `helpdesk-ui` in the clients file has another URL. | Open the helpdesk with `localhost` and not `127.0.0.1`. If you changed `HELPDESK_PUBLIC_BASE_URL`, replace the entry `helpdesk-ui` and restart identity (see [Helpdesk UI](helpdesk.md#helpdesk-ui)). |
 | A send fails with `sender_not_allowed` | No sender rule exists for the app and the `from` address. | Do step 9 for the app and the address that the error names. |
-| Identity stops and the log says that `identity-clients.yaml` is a directory | Docker Desktop made a directory at the missing path. | Run `docker compose down`, remove the directory `secrets/identity-clients.yaml`, do the client scripts of step 4 again, and run `docker compose up -d` (see [Service clients](clients.md#service-clients)). |
+| Identity stops and the log says that `identity-clients.yaml` is a directory | Docker Desktop made a directory at the missing path. | Run `docker compose down`, remove the directory `secrets/identity-clients.yaml`, do the client scripts of step 4 again, and run `docker compose -f compose.yaml -f compose.webform.yaml up -d` (see [Service clients](clients.md#service-clients)). |
 | Compose says `port is already allocated`, or `address already in use` | Another program uses the host port of Grafana (3000), identity (8080), the helpdesk (8081), or Mailpit (8025). | Find the program. On Linux, run `ss -ltnp`. On Windows, run `netstat -ano`. Stop it, or change the port in `.env`: `GRAFANA_PORT`, `IDENTITY_PORT`, `HELPDESK_PORT`, or `MAILPIT_PORT`. If you change `IDENTITY_PORT` or `HELPDESK_PORT`, change `IDENTITY_ISSUER` or `HELPDESK_PUBLIC_BASE_URL` to the same port before step 4. See [Ports](configuration.md#ports). |
 | `provision-postgres` gives `password authentication failed` | An old volume of the same Compose project keeps an old password. | See [Troubleshooting: `provision-postgres` gives `password authentication failed`](operations.md#troubleshooting-provision-postgres-gives-password-authentication-failed). To start new, run `docker compose down -v`. This deletes all data of the project. |
 | Grafana shows `health: starting` for many minutes | Grafana is slow at the first start. | Wait up to 15 minutes. No other service waits for Grafana. |
-| The Grafana login fails after a change of `GRAFANA_ADMIN_PASSWORD` in `.env` | Grafana reads the password at the first start of an empty volume only. | Run `docker compose exec grafana grafana cli admin reset-admin-password <new>`. See [Change an admin password](operations.md#change-an-admin-password). |
+| The Grafana login fails after a change of `GRAFANA_ADMIN_PASSWORD` in `.env` | Grafana reads the password at the first start of an empty volume only. | Run `docker compose up -d grafana` so that the container gets the new value from `.env`. Then run `docker compose exec grafana sh -c 'grafana cli admin reset-admin-password "$GF_SECURITY_ADMIN_PASSWORD"'`. This keeps the password out of the shell history. See [Change an admin password](operations.md#change-an-admin-password). |
 | A `sender-rules` command does not end, or stops with an error (step 9) | A database session holds a lock, or the email service is not ready. | See [Troubleshooting: an email CLI command does not end](email.md#troubleshooting-an-email-cli-command-does-not-end). |
 | The `invite` command gives an error (step 10) | The user exists, the role is unknown, or the email service refuses the send. | See the table in [Add users and agents](identity.md#troubleshooting). |

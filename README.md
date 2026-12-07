@@ -29,10 +29,10 @@ Deployment files of the Constellation platform.
 | `pager` | The pager. Sends alerts by email and webhook. | No | 34 MiB | Image 43 MB |
 | `pager-import-grafana-source` | One-shot job. Adds the pager as a data source in Grafana. | No | None, it exits | Image of `pager` |
 | `backup` | Scheduled, encrypted backup of the databases. | No | 28 MiB | Image 336 MB, volume 1 MiB |
-| `backup-restore` | Restore job. It is in `compose.backup-restore.yaml` and runs on demand. | No | Not measured | Image of `backup` |
+| `backup-restore` | Restore job. It is in `compose.backup-restore.yaml` and runs on demand. | No | None until you run it. It runs on demand, so no value exists. | Image of `backup` |
 | `mailpit` | SMTP test server. It starts with the profile `mailpit`. | No | 29 MiB | Image 37 MB |
 
-The total of the memory column is about 1.6 GiB. The images use about 3.4 GB, and the volumes use about 0.7 GiB. No container has a resource limit. The help desk docs are in the [`docs/` folder of `constellation-helpdesk`](https://github.com/techorionai/constellation-helpdesk/tree/v0.14.1/docs) at the tag of the pinned image.
+The total of the memory column is about 1.6 GiB. The images use about 3.5 GB, and the volumes use about 0.7 GiB. No container has a resource limit. The help desk docs are in the [`docs/` folder of `constellation-helpdesk`](https://github.com/techorionai/constellation-helpdesk/tree/v0.14.1/docs) at the tag of the pinned image.
 
 ## Documentation
 
