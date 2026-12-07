@@ -5,6 +5,8 @@ This page tells how to upgrade from each release. The newest release is first. S
 ## Contents
 
 - [Upgrade](#upgrade)
+- [Upgrade from v0.22.x to v0.23.0](#upgrade-from-v022x-to-v0230)
+  - [Roll back to v0.22.x](#roll-back-to-v022x)
 - [Upgrade from v0.21.x to v0.22.0](#upgrade-from-v021x-to-v0220)
   - [Roll back to v0.21.2](#roll-back-to-v0212)
 - [Upgrade from v0.20.x to v0.21.0](#upgrade-from-v020x-to-v0210)
@@ -62,6 +64,19 @@ This page tells how to upgrade from each release. The newest release is first. S
 Change an image tag in a release of this repository. Read the release notes of the image before you change a tag. Then run `docker compose pull` and `docker compose up -d`. Each release of this repository examines the tags.
 
 Upgrade from identity `0.5.0` to `0.6.0`: the new version adds the database migrations `0014` and `0015`. The migrations only add objects. Read the [release notes](https://github.com/techorionai/constellation-identity/releases/tag/v0.6.0) of identity `v0.6.0` and make a backup of the database before you update. The new settings of the upstream login are optional. With no client ID, identity has no upstream login.
+
+## Upgrade from v0.22.x to v0.23.0
+
+The release `v0.23.0` changes the helpdesk image from `0.15.0` to `0.17.0`. The new helpdesk has teams and ticket assignment. It has 9 more MCP tools, the page `/teams` in the UI, and the scope `helpdesk:team:write`. The role `helpdesk:admin` has this scope. The role `support_agent` does not have it. The helpdesk runs the migration `0007_teams_assignment` at the start. The release adds no variable. Do these steps in this order:
+
+1. Get the files of the release `v0.23.0`.
+2. Run `docker compose pull` and `docker compose up -d`. If you use the web form, use the same two `-f` options as before (see ["Web form in the helpdesk"](helpdesk.md#web-form-in-the-helpdesk)).
+3. Tell each user with the role `helpdesk:admin` to log in again. A token from before the update has no `helpdesk:team:write`. Until the user logs in again, the page `/teams` refuses the changes of teams.
+
+### Roll back to v0.22.x
+
+1. Get the files of the release `v0.22.x`. Run `docker compose pull` and `docker compose up -d`. The files set the helpdesk image `0.15.0`.
+2. The new tables and columns of the migration `0007_teams_assignment` stay. The database is ahead of the image `0.15.0`, so read the release notes of the helpdesk before you roll back.
 
 ## Upgrade from v0.21.x to v0.22.0
 

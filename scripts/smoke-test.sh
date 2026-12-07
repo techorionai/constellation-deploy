@@ -1845,6 +1845,26 @@ test_sla_write_scope_refused() {
   esac
 }
 
+# 078-S1: the role support_agent cannot change the teams. Identity refuses the scope helpdesk:team:write
+# with invalid_scope, or it gives a token with no helpdesk:team:write. Both results are safe.
+test_team_write_scope_refused() {
+  local out payload
+  if out="$(client_token smoke_helpdesk helpdesk "helpdesk:team:write")"; then
+    payload="$(printf '%s' "$out" | cut -d. -f2 | tr '_-' '/+')"
+    while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
+    payload="$(printf '%s' "$payload" | openssl base64 -d -A 2>/dev/null)"
+    if printf '%s' "$payload" | grep -qF 'helpdesk:team:write'; then
+      echo "the token of the support agent has helpdesk:team:write: $payload"
+      return 1
+    fi
+    return 0
+  fi
+  case "$out" in
+    "token request status 400, error invalid_scope") ;;
+    *) echo "unexpected result: $out"; return 1 ;;
+  esac
+}
+
 # The helpdesk UI checks (UI1 to UI8) use net_http from the container postgres. The output has the
 # status line, the headers, and the body.
 
@@ -4019,6 +4039,7 @@ run_check "026-S2: the web form with compose.webform.yaml, 202, replay gives 422
 run_check "026-S3: SlaPolicies_list gives 4 policies" test_sla_policies_list
 run_check "026-S4: the audit entry of the web ticket" test_webform_audit
 run_check "026-S5: the support agent has no helpdesk:sla_policy:write" test_sla_write_scope_refused
+run_check "078-S1: the support agent has no helpdesk:team:write" test_team_write_scope_refused
 run_check "S2: helpdesk Valkey ACL" test_helpdesk_acl
 run_check "S3, S4: helpdesk customer and ticket, audit entry" test_helpdesk_create
 run_check "S5: helpdesk event types in the catalog" test_helpdesk_event_types
