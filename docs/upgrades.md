@@ -5,6 +5,8 @@ This page tells how to upgrade from each release. The newest release is first. S
 ## Contents
 
 - [Upgrade](#upgrade)
+- [Upgrade from v0.21.x to v0.22.0](#upgrade-from-v021x-to-v0220)
+  - [Roll back to v0.21.2](#roll-back-to-v0212)
 - [Upgrade from v0.20.x to v0.21.0](#upgrade-from-v020x-to-v0210)
   - [Roll back to v0.20.6](#roll-back-to-v0206)
 - [Upgrade from v0.20.x to v0.20.6](#upgrade-from-v020x-to-v0206)
@@ -60,6 +62,17 @@ This page tells how to upgrade from each release. The newest release is first. S
 Change an image tag in a release of this repository. Read the release notes of the image before you change a tag. Then run `docker compose pull` and `docker compose up -d`. Each release of this repository examines the tags.
 
 Upgrade from identity `0.5.0` to `0.6.0`: the new version adds the database migrations `0014` and `0015`. The migrations only add objects. Read the [release notes](https://github.com/techorionai/constellation-identity/releases/tag/v0.6.0) of identity `v0.6.0` and make a backup of the database before you update. The new settings of the upstream login are optional. With no client ID, identity has no upstream login.
+
+## Upgrade from v0.21.x to v0.22.0
+
+The release `v0.22.0` changes the identity image from `0.13.0` to `0.14.0` and the helpdesk image from `0.14.1` to `0.15.0`. The new identity image ends the login and the setup on the page "You are logged in" with a link to each app. The recovery codes page and the passkeys page have the link "Continue". The new helpdesk image shows the page "No help desk role" to a user with no helpdesk role, in place of an `invalid_scope` error. The release adds no variable. The new images have the same API and the same database. Do these steps in this order:
+
+1. Get the files of the release `v0.22.0`.
+2. Run `docker compose pull` and `docker compose up -d`. If you use the web form, use the same two `-f` options as before (see ["Web form in the helpdesk"](helpdesk.md#web-form-in-the-helpdesk)).
+
+### Roll back to v0.21.2
+
+1. Get the files of the release `v0.21.2`. Run `docker compose up -d`. The files set the identity image `0.13.0` and the helpdesk image `0.14.1`.
 
 ## Upgrade from v0.20.x to v0.21.0
 

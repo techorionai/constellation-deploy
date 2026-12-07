@@ -21,7 +21,7 @@ This page tells how to set up the identity service and how to add users and agen
 
 ## Identity
 
-The service `identity` is the identity provider of the platform. It uses the image `ghcr.io/techorionai/constellation-identity:0.13.0`. It uses the database `identity` and the Valkey user `identity` that the provisioning services make from the name `identity` in `CONSTELLATION_SERVICES`.
+The service `identity` is the identity provider of the platform. It uses the image `ghcr.io/techorionai/constellation-identity:0.14.0`. It uses the database `identity` and the Valkey user `identity` that the provisioning services make from the name `identity` in `CONSTELLATION_SERVICES`.
 
 ### Master key
 
@@ -140,6 +140,8 @@ On Git Bash for Windows, put `MSYS_NO_PATHCONV=1` before the command (see the [G
 
 The command prints the link and deletes the earlier unused links. Run it again to get a new link. If an admin exists, it prints an error. Do not put the link in a log, a ticket, or a chat.
 
+The admin must set up TOTP or a passkey on the setup page. The TOTP path ends on the recovery codes page. The passkey path ends on the passkeys page and gives no recovery codes, so the admin must register two passkeys. A passkey needs the host `localhost` or a domain name, not an IP address. On each of these pages, "Continue" opens the page "You are logged in". The page has a link to each app, for example "helpdesk UI", and a link to "Account security". Do step 8 after this setup.
+
 The install procedure has these commands in [step 7](install.md#step-7-make-the-first-admin) and [step 8](install.md#step-8-give-the-admin-a-helpdesk-role). The first admin has the role `identity:admin` only. To use the helpdesk UI, give the admin a helpdesk role. Run the command after the service `helpdesk` is `healthy`, because the role must be in the manifest that the helpdesk published:
 
 ```sh
@@ -232,7 +234,7 @@ Use `assign-role` for a user with the status `active`, because `invite` refuses 
 ### Agents
 
 - A support agent is a person with a helpdesk role. Invite the agent as a user, for example with `helpdesk:support_agent`.
-- An AI agent is an agent principal. It is not a user, and it gets no invite and no email. The admin makes it with the identity admin API (`Agents_create` and `AgentRoles_assign`). The agent acts only for a user, with token exchange. See [`docs/admin-api.md`](https://github.com/techorionai/constellation-identity/blob/v0.13.0/docs/admin-api.md) and [`docs/tokens.md`](https://github.com/techorionai/constellation-identity/blob/v0.13.0/docs/tokens.md) of `constellation-identity` at the tag `v0.13.0`.
+- An AI agent is an agent principal. It is not a user, and it gets no invite and no email. The admin makes it with the identity admin API (`Agents_create` and `AgentRoles_assign`). The agent acts only for a user, with token exchange. See [`docs/admin-api.md`](https://github.com/techorionai/constellation-identity/blob/v0.14.0/docs/admin-api.md) and [`docs/tokens.md`](https://github.com/techorionai/constellation-identity/blob/v0.14.0/docs/tokens.md) of `constellation-identity` at the tag `v0.14.0`.
 - A script or a service that calls the API with no user is a service client (see ["Service clients"](clients.md#service-clients)).
 
 ### No email service
