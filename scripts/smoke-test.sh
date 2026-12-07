@@ -782,9 +782,9 @@ http_code() {
   printf '%s\n' "$1" | sed -n 's/^ *HTTP\/[0-9.]* \([0-9]*\).*/\1/p' | head -n 1
 }
 
-# Plan 030 I2 (D10). 30 requests to /oauth/authorize with no query give 400 each. A Valkey stall of more
-# than 2 seconds gives 503, and the bucket limit gives 429. Then the Valkey latency monitor has no event of
-# 2000 ms or more. LATENCY LATEST has 4 or 6 lines for each event (see the filter).
+# Plan 030 I2 (D10) and plan 041 I1 (D5). 30 requests to /oauth/authorize with no query give 400 each. A Valkey
+# stall of more than IDENTITY_VALKEY_CALL_TIMEOUT (default 5 seconds) gives 503, and the bucket limit gives 429.
+# Then the Valkey latency monitor has no event of 5000 ms or more. LATENCY LATEST has 4 or 6 lines for each event (see the filter).
 test_valkey_latency() {
   local i out code latest
   # Clear the events of the provisioning and of the restarts of earlier checks.
@@ -802,9 +802,22 @@ test_valkey_latency() {
   # Valkey 9.0.7 gives 6 lines for each event: name, time, latest, maximum, sum, count. Older versions
   # give 4 lines. A line that is not a number is the name of an event. The 3rd number after it is the
   # maximum latency of the event in ms. The numbers after the maximum do not matter.
-  if printf '%s\n' "$latest" | awk '/^[0-9]+$/ { n++; if (n == 3 && $1 + 0 >= 2000) found = 1; next } NF { n = 0 } END { exit !found }'; then
-    echo "Valkey recorded an event of 2000 ms or more:"
+  if printf '%s\n' "$latest" | awk '/^[0-9]+$/ { n++; if (n == 3 && $1 + 0 >= 5000) found = 1; next } NF { n = 0 } END { exit !found }'; then
+    echo "Valkey recorded an event of 5000 ms or more:"
     echo "$latest"
+    return 1
+  fi
+}
+
+# Plan 041 I2 (D8). tests/smoke.env does not set IDENTITY_VALKEY_CALL_TIMEOUT. The running identity container has
+# the default of Compose.
+test_identity_valkey_call_timeout() {
+  local out
+  # The image of identity has no env program, so read the environment of the container from Docker.
+  out="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(dc ps -q identity)" 2>&1 | tr -d '\r')"
+  if ! printf '%s\n' "$out" | grep -qx 'IDENTITY_VALKEY_CALL_TIMEOUT=5s'; then
+    echo "identity has no IDENTITY_VALKEY_CALL_TIMEOUT=5s. Got:"
+    printf '%s\n' "$out" | grep IDENTITY_VALKEY_CALL_TIMEOUT || echo "(no line)"
     return 1
   fi
 }
@@ -3983,6 +3996,7 @@ run_check "I9: provisioning again" test_reprovision
 run_check "I10: Valkey restart" test_valkey_restart
 run_check "I19: valkey-server is not root" test_valkey_not_root
 run_check "I62: rate limit store latency" test_valkey_latency
+run_check "I63: identity has the default Valkey call limit" test_identity_valkey_call_timeout
 run_check "I11: new service" test_new_service
 run_check "I22: network isolation of the stores" test_network_isolation
 run_check "I23: weak passwords are refused" test_weak_passwords
