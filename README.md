@@ -39,6 +39,7 @@ The total of the memory column is about 1.6 GiB. The images use about 3.5 GB, an
 The [Docker Compose docs](docs/compose.md) have one page for each topic. Each page has a contents list at the top.
 
 - [Install the platform](docs/install.md)
+- [Dev environment](docs/dev.md)
 - [How customers reach you](docs/customers.md)
 - [Configuration, ports, and networks](docs/configuration.md)
 - [Identity and users](docs/identity.md)
@@ -59,6 +60,8 @@ bash scripts/check-compose.sh      # Static checks
 bash tests/new-service-client-cases.sh  # Tests of the client key script
 bash tests/new-public-client-cases.sh   # Tests of the public client script
 bash tests/check-compose-cases.sh  # Negative cases of the static checks
+bash tests/dev-cases.sh            # Unit cases of the dev environment script (needs Docker, no stack starts)
+bash tests/dev-env-test.sh         # Live containers of the dev environment (needs Docker). Up to about 30 minutes on a slow host.
 bash scripts/smoke-test.sh         # Live containers (needs Docker). Up to about 30 minutes on a slow host. SMOKE_UP_TIMEOUT changes the limit of I1.
 ```
 

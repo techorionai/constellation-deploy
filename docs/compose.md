@@ -7,6 +7,7 @@ The Compose docs have one page for each topic. Each page has a contents list at 
 ## Pages
 
 - [Install the platform](install.md): This page is the one install procedure, with a check and a troubleshooting table.
+- [Dev environment](dev.md): This page tells how to start a dev environment with one command, with Mailpit, and how to add test users and sample data.
 - [How customers reach you](customers.md): This page tells how customers reach the help desk by email, with the web form, and with the API and MCP tools.
 - [Configuration, ports, and networks](configuration.md): This page tells how to configure the Compose base, and gives its ports, networks, and telemetry.
 - [Identity and users](identity.md): This page tells how to set up the identity service and how to add users and agents.
