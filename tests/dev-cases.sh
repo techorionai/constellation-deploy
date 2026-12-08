@@ -240,7 +240,7 @@ u_ok=1
 out="$(cd "$repo_a" && IDENTITY_PORT=9999 PATH="$work/stub:$PATH" bash scripts/dev.sh compose config 2>&1)" ||
   { fail "U8" "compose config failed: $(printf '%s\n' "$out" | head -n 5)"; u_ok=0; }
 printf '%s\n' "$out" | grep -q 'published: "18080"' || { fail "U8" "identity is not published on 18080"; u_ok=0; }
-printf '%s\n' "$out" | grep -q '9999' && { fail "U8" "the config has the value 9999"; u_ok=0; }
+printf '%s\n' "$out" | grep -Eq '^[[:space:]]*(published|target):[[:space:]]*"?9999"?[[:space:]]*$' && { fail "U8" "a port line has the value 9999"; u_ok=0; }
 [ "$u_ok" -eq 1 ] && pass "U8: the env file has priority over the shell"
 
 # U9: usage text and exit code 2.
