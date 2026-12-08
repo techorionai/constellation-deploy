@@ -5,3 +5,6 @@
 tests/.smoke-extra.env
 secrets/
 backup-keys/
+
+# Generated files of the dev environment (scripts/dev.sh). They hold secrets.
+.dev/

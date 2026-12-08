@@ -1,0 +1,12 @@
+# Override file for the dev environment only. scripts/dev.sh uses it (see docs/dev.md).
+# It keeps the messages of Mailpit in a named volume, so the setup and invite links stay after a stop and a start.
+# The default stack and the smoke test do not use this file. The root file system of Mailpit stays read-only.
+services:
+  mailpit:
+    environment:
+      MP_DATABASE: /data/mailpit.db
+    volumes:
+      - mailpit-data:/data
+
+volumes:
+  mailpit-data:
