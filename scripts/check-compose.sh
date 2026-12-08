@@ -24,6 +24,8 @@
 # --no-appendfsync-on-rewrite yes, and --latency-monitor-threshold 100.
 # Check 20: in .env.example, IDENTITY_VALKEY_CALL_TIMEOUT is empty or a duration from 500ms to 8s. A commented line
 # counts as not set.
+# Check 21: compose.dev.yaml works with compose.yaml and compose.webform.yaml. The merged service mailpit has the volume
+# mailpit-data and MP_DATABASE=/data/mailpit.db.
 # Each failed check prints "ERROR: <check>: <file or value>". The exit code is 1.
 set -u
 
@@ -671,6 +673,25 @@ if [ -f "$example_file" ]; then
     if [ "$timeout_ok" -ne 1 ]; then
       fail identity-valkey "IDENTITY_VALKEY_CALL_TIMEOUT is '$valkey_timeout'. It must be a duration from 500ms to 8s, for example 500ms or 5s"
     fi
+  fi
+fi
+
+# 21. The override file of the dev environment (scripts/dev.sh). docker compose config works with it, and the merged
+# service mailpit has the named volume mailpit-data and MP_DATABASE=/data/mailpit.db.
+dev_file="$folder/compose.dev.yaml"
+if [ -f "$dev_file" ] && [ -f "$compose_file" ] && [ -f "$example_file" ] && [ -f "$webform_file" ]; then
+  dev_config="$(cd "$folder" && CONSTELLATION_ENV_FILE=.env.example \
+    HELPDESK_WEBFORM_KEY_FILE="${HELPDESK_WEBFORM_KEY_FILE:-./secrets/helpdesk-webform-key}" \
+    docker compose --env-file .env.example -f compose.yaml -f compose.webform.yaml -f compose.dev.yaml \
+    --profile mailpit config 2>/dev/null)" || dev_config=""
+  if [ -z "$dev_config" ]; then
+    fail compose-dev "compose.dev.yaml. docker compose config fails"
+  else
+    dev_mailpit="$(printf '%s\n' "$dev_config" | tr -d '\r' | awk '/^  mailpit:/ { on = 1; next } on && /^  [a-z]/ { on = 0 } on { print }')"
+    printf '%s\n' "$dev_mailpit" | grep -q 'MP_DATABASE: /data/mailpit.db' ||
+      fail compose-dev "compose.dev.yaml. The service mailpit has no MP_DATABASE=/data/mailpit.db"
+    printf '%s\n' "$dev_mailpit" | grep -q 'source: mailpit-data' ||
+      fail compose-dev "compose.dev.yaml. The service mailpit has no volume mailpit-data"
   fi
 fi
 

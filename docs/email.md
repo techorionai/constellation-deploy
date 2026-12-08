@@ -217,7 +217,7 @@ EMAIL_SMTP_ALLOW_INSECURE=true
 EMAIL_SMTP_USERNAME=
 ```
 
-Open the UI at `http://127.0.0.1:8025` to see each email that the service sent. The UI and the API have no login, so keep `MAILPIT_BIND` on `127.0.0.1`. Mailpit is on the network `mail` only, so only the email service and the host port reach it. Mailpit does not check for a new version, so it makes no outbound request. Mailpit keeps its messages in memory and accepts mail for each recipient. Do not use it as a real mail server.
+Open the UI at `http://127.0.0.1:8025` to see each email that the service sent. In the dev environment ([Dev environment](dev.md)), Mailpit keeps its messages in the volume `mailpit-data`, so the messages stay after a stop. The UI and the API have no login, so keep `MAILPIT_BIND` on `127.0.0.1`. Mailpit is on the network `mail` only, so only the email service and the host port reach it. Mailpit does not check for a new version, so it makes no outbound request. In the default stack, Mailpit keeps its messages in memory. Mailpit accepts mail for each recipient. Do not use it as a real mail server.
 
 ### Upgrade and smoke test
 
