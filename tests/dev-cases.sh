@@ -292,8 +292,7 @@ time.sleep(120)
     [ -s "$work/listener.port" ] && break
     sleep 1
   done
-  port="$(tr -d '
-' < "$work/listener.port")"
+  port="$(tr -d '\r\n' < "$work/listener.port")"
   # Do not start a stack when the test listener does not work.
   if ! [[ "$port" =~ ^[0-9]+$ ]] || ! (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
     fail "U11" "the test listener does not work (port '$port')"
@@ -306,9 +305,7 @@ if [ -n "$port" ]; then
   out="$(cd "$repo_e" && DEV_PROJECT=constellation-dev-unit DEV_IDENTITY_PORT="$port" PATH="$work/stub:$PATH" bash scripts/dev.sh up 2>&1)"
   code=$?
   [ "$code" -eq 1 ] || { fail "U11" "the exit code is $code, not 1"; u_ok=0; }
-  printf '%s
-' "$out" | grep -q 'IDENTITY_PORT' || { fail "U11" "the message does not name IDENTITY_PORT: $(printf '%s
-' "$out" | tail -n 3)"; u_ok=0; }
+  printf '%s\n' "$out" | grep -q 'IDENTITY_PORT' || { fail "U11" "the message does not name IDENTITY_PORT: $(printf '%s\n' "$out" | tail -n 3)"; u_ok=0; }
   if [ -n "$("$real_docker" ps -aq --filter "label=com.docker.compose.project=constellation-dev-unit")" ]; then
     fail "U11" "a container of the project exists"
     u_ok=0
@@ -316,6 +313,7 @@ if [ -n "$port" ]; then
 fi
 if [ -n "$listener_pid" ]; then
   kill "$listener_pid" 2>/dev/null
+  wait "$listener_pid" 2>/dev/null
   listener_pid=""
 fi
 [ "$u_ok" -eq 1 ] && pass "U11: a port in use stops up before docker compose up"
