@@ -7,7 +7,8 @@
 # runs the check on the copy. The case passes if:
 #   - the first line of expect.txt is "PASS", the exit code is 0, and the output has each other line of
 #     expect.txt, or
-#   - the exit code is 1 and the output has each line of expect.txt.
+#   - the exit code is 1 and the output has each line of expect.txt. A line of expect.txt that starts
+#     with "NOT: " is different. The output must not have the text after "NOT: ".
 #
 # The case "script-crlf" has no shell file in Git. The script writes one with CRLF line
 # endings into the temporary copy. A CRLF shell file in Git would stop the shell lint.
@@ -48,10 +49,16 @@ for case_dir in "$cases_dir"/*/; do
       failed=1
     fi
   else
-    if [ "$code" -eq 1 ] && printf '%s\n' "$output" | grep -qF -f "$case_dir/expect.txt"; then
+    grep -v '^NOT: ' "$case_dir/expect.txt" > "$tmp/.expect-present" || true
+    grep '^NOT: ' "$case_dir/expect.txt" | sed 's/^NOT: //' > "$tmp/.expect-absent" || true
+    absent_ok=1
+    if [ -s "$tmp/.expect-absent" ] && printf '%s\n' "$output" | grep -qF -f "$tmp/.expect-absent"; then
+      absent_ok=0
+    fi
+    if [ "$code" -eq 1 ] && [ "$absent_ok" -eq 1 ] && printf '%s\n' "$output" | grep -qF -f "$tmp/.expect-present"; then
       echo "ok: $name"
     else
-      echo "FAIL: $name: expected exit code 1 and the text of expect.txt, got $code"
+      echo "FAIL: $name: expected exit code 1, the text of expect.txt, and none of the NOT: text, got $code"
       echo "$output"
       failed=1
     fi
