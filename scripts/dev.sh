@@ -210,8 +210,8 @@ make_files() {
     id="${line%% *}"
     state="$(client_state "$id" 1)"
     case "$state" in
-      key) die "the client $id has no entry in the clients file $clients_file but has the key file $dev_secrets_dir/$id-client-key.pem. Remove the key file, or run: bash scripts/dev.sh down --purge" ;;
-      entry) die "the client $id has an entry in the clients file $clients_file but has no key file $dev_secrets_dir/$id-client-key.pem. Remove the entry, or run: bash scripts/dev.sh down --purge" ;;
+      key) die "the client $id has an entry in the clients file $clients_file but has no key file $dev_secrets_dir/$id-client-key.pem. Remove the entry, or run: bash scripts/dev.sh down --purge" ;;
+      entry) die "the client $id has the key file $dev_secrets_dir/$id-client-key.pem but has no entry in the clients file $clients_file. Remove the key file, or run: bash scripts/dev.sh down --purge" ;;
     esac
   done < <(service_clients)
 
@@ -330,6 +330,11 @@ make_env_file() {
   set_env "$tmp" IDENTITY_PORT "$identity"
   set_env "$tmp" HELPDESK_PORT "$helpdesk"
   set_env "$tmp" MAILPIT_PORT "$mailpit"
+  # load_env exports the keys of the env file. This beats a BIND variable in the shell and keeps all ports on loopback.
+  set_env "$tmp" GRAFANA_BIND 127.0.0.1
+  set_env "$tmp" IDENTITY_BIND 127.0.0.1
+  set_env "$tmp" HELPDESK_BIND 127.0.0.1
+  set_env "$tmp" MAILPIT_BIND 127.0.0.1
   set_env "$tmp" IDENTITY_ISSUER "http://localhost:$identity"
   set_env "$tmp" HELPDESK_PUBLIC_BASE_URL "http://localhost:$helpdesk"
   set_env "$tmp" COMPOSE_PROFILES mailpit

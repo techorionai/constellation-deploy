@@ -214,6 +214,7 @@ code=$?
 [ "$code" -eq 1 ] || { fail "U7" "the exit code is $code, not 1"; u_ok=0; }
 printf '%s\n' "$out" | grep -q 'events' || { fail "U7" "the message does not name the client: $out"; u_ok=0; }
 printf '%s\n' "$out" | grep -q 'events-client-key.pem' || { fail "U7" "the message does not name the file: $out"; u_ok=0; }
+printf '%s\n' "$out" | grep -q 'has no key file' || { fail "U7" "the message does not say has no key file: $out"; u_ok=0; }
 [ "$(sums "$repo_c")" = "$before" ] || { fail "U7" "a file changed"; u_ok=0; }
 [ "$u_ok" -eq 1 ] && pass "U7: a client with one missing part stops the generation"
 
@@ -230,6 +231,7 @@ code=$?
 [ "$code" -eq 1 ] || { fail "U14" "the exit code is $code, not 1"; u_ok=0; }
 printf '%s\n' "$out" | grep -q 'pager' || { fail "U14" "the message does not name pager: $out"; u_ok=0; }
 printf '%s\n' "$out" | grep -q 'clients file' || { fail "U14" "the message does not name the clients file: $out"; u_ok=0; }
+printf '%s\n' "$out" | grep -q 'has no entry' || { fail "U14" "the message does not say has no entry: $out"; u_ok=0; }
 [ "$(sums "$repo_d")" = "$before" ] || { fail "U14" "a file changed"; u_ok=0; }
 [ "$u_ok" -eq 1 ] && pass "U14: a key file with no entry stops the generation"
 
@@ -326,6 +328,16 @@ code=$?
 [ -f "$repo_a/.dev/.env.dev" ] || { fail "U12" ".dev/ was removed"; u_ok=0; }
 [ "$u_ok" -eq 1 ] && pass "U12: down --purge needs a yes"
 
+# Print the heading of each section of a page that has a "compose exec" line and no "Git Bash" note in the same section.
+exec_sections_without_note() {
+  tr -d '\r' < "$1" | awk '
+    function flush() { if (has_exec && !has_note) print heading }
+    /^## / { flush(); heading = $0; has_exec = 0; has_note = 0; next }
+    /compose exec/ { has_exec = 1 }
+    /Git Bash/ { has_note = 1 }
+    END { flush() }'
+}
+
 # U13: the page docs/dev.md is linked and each exec block has the Git Bash note. The structural checks of all pages
 # (036-U2, 036-U5, 037-U4, 037-U7, 037-U8) run in tests/check-compose-cases.sh and read docs/dev.md as well.
 u_ok=1
@@ -336,7 +348,12 @@ if [ -f "$page" ]; then
     tr -d '\r' < "$repo_root/$linker" | grep -qE '\]\((docs/)?dev\.md' || { fail "U13" "$linker has no link to dev.md"; u_ok=0; }
   done
   tr -d '\r' < "$page" | grep -q 'dev.sh compose exec' || { fail "U13" "docs/dev.md has no dev.sh compose exec block"; u_ok=0; }
-  tr -d '\r' < "$page" | grep -q 'Git Bash' || { fail "U13" "docs/dev.md has no Git Bash note"; u_ok=0; }
+  missing="$(exec_sections_without_note "$page")"
+  [ -z "$missing" ] || { fail "U13" "a section with an exec block has no Git Bash note: $missing"; u_ok=0; }
+  # Negative fixture: a page with an exec block and no Git Bash note must fail.
+  # shellcheck disable=SC2016
+  printf '## Contents\n\n## Run\n\n```sh\nbash scripts/dev.sh compose exec identity /identity setup-link\n```\n\n## Other\n\nGit Bash note.\n' > "$work/fixture.md"
+  [ "$(exec_sections_without_note "$work/fixture.md")" = "## Run" ] || { fail "U13" "the negative fixture is not found"; u_ok=0; }
   tr -d '\r' < "$page" | grep -qE '^## Contents$' || { fail "U13" "docs/dev.md has no Contents section"; u_ok=0; }
   if tr -d '\r' < "$page" | grep -qE '^[[:space:]]*(docker compose exec|identity |/identity )'; then
     fail "U13" "docs/dev.md has a bare service command"
@@ -363,6 +380,19 @@ code=$?
 [ "$code" -eq 2 ] || { fail "U15" "the exit code for DEV_IDENTITY_PORT=abc is $code, not 2"; u_ok=0; }
 [ -e "$repo_g/.dev" ] && { fail "U15" "a bad port made files"; u_ok=0; }
 [ "$u_ok" -eq 1 ] && pass "U15: the port overrides apply to the first generation only"
+
+# U16: a BIND variable in the shell does not change the bind address.
+u_ok=1
+repo_h="$(new_repo)"
+out="$(cd "$repo_h" && MAILPIT_BIND=0.0.0.0 GRAFANA_BIND=0.0.0.0 IDENTITY_BIND=0.0.0.0 HELPDESK_BIND=0.0.0.0 PATH="$work/stub:$PATH" bash scripts/dev.sh init 2>&1)" ||
+  { fail "U16" "the generation failed: $out"; u_ok=0; }
+for name in GRAFANA_BIND IDENTITY_BIND HELPDESK_BIND MAILPIT_BIND; do
+  [ "$(envv "$repo_h" "$name")" = "127.0.0.1" ] || { fail "U16" "$name is not 127.0.0.1 in the env file"; u_ok=0; }
+done
+out="$(cd "$repo_h" && MAILPIT_BIND=0.0.0.0 IDENTITY_BIND=0.0.0.0 PATH="$work/stub:$PATH" bash scripts/dev.sh compose config 2>&1)" ||
+  { fail "U16" "compose config failed: $(printf '%s\n' "$out" | head -n 5)"; u_ok=0; }
+printf '%s\n' "$out" | grep -q '0\.0\.0\.0' && { fail "U16" "the config has the address 0.0.0.0"; u_ok=0; }
+[ "$u_ok" -eq 1 ] && pass "U16: a BIND variable in the shell does not change the bind address"
 
 if [ "$failed" -ne 0 ]; then
   echo "dev-cases: some cases failed"

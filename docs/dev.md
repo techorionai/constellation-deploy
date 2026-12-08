@@ -147,6 +147,8 @@ The helpdesk has no manager role. The role `helpdesk:admin` changes the teams an
 
 Do these steps. Use a separate browser profile for the dev environment (see ["Run beside the QA stack"](#run-beside-the-qa-stack)).
 
+Git Bash on Windows: the commands of the steps work the same. See ["Run a command in the stack"](#run-a-command-in-the-stack).
+
 1. Make the admin. Run the command and open the link that it prints:
 
    ```sh
