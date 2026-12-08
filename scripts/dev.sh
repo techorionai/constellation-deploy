@@ -500,7 +500,12 @@ cmd_up() {
     check_ports
   fi
   # No --wait: Docker Compose 5.1.0 gives exit code 1 when a one-shot service exits.
-  dc up -d
+  if ! dc up -d; then
+    echo "ERROR: docker compose up failed. The states and the logs of the one-shot jobs follow." >&2
+    dc ps -a >&2 || true
+    dc logs --no-color --tail 40 provision-postgres provision-valkey pager-import-grafana-source >&2 || true
+    exit 1
+  fi
   if [ "$clients_added" -eq 1 ] && [ -n "$running" ]; then
     # Identity reads the clients file only at the start.
     dc up -d --force-recreate --no-deps identity
