@@ -5,6 +5,8 @@ This page tells how to upgrade from each release. The newest release is first. S
 ## Contents
 
 - [Upgrade](#upgrade)
+- [Upgrade from v0.23.x to v0.24.0](#upgrade-from-v023x-to-v0240)
+  - [Roll back to v0.23.x](#roll-back-to-v023x)
 - [Upgrade from v0.22.x to v0.23.0](#upgrade-from-v022x-to-v0230)
   - [Roll back to v0.22.x](#roll-back-to-v022x)
 - [Upgrade from v0.21.x to v0.22.0](#upgrade-from-v021x-to-v0220)
@@ -64,6 +66,20 @@ This page tells how to upgrade from each release. The newest release is first. S
 Change an image tag in a release of this repository. Read the release notes of the image before you change a tag. Then run `docker compose pull` and `docker compose up -d`. Each release of this repository examines the tags.
 
 Upgrade from identity `0.5.0` to `0.6.0`: the new version adds the database migrations `0014` and `0015`. The migrations only add objects. Read the [release notes](https://github.com/techorionai/constellation-identity/releases/tag/v0.6.0) of identity `v0.6.0` and make a backup of the database before you update. The new settings of the upstream login are optional. With no client ID, identity has no upstream login.
+
+## Upgrade from v0.23.x to v0.24.0
+
+The release `v0.24.0` changes the identity image from `0.14.0` to `0.15.0`. The new identity has the optional variable `IDENTITY_VALKEY_CALL_TIMEOUT`. It sets the time limit of one Valkey call of identity. The default is `5s`, and it was a fixed 2 seconds before. A longer limit stops the 503 at `/oauth/authorize` on a slow disk. The range is from `500ms` to `8s`.
+
+1. Get the files of the release `v0.24.0`.
+2. Optional: set `IDENTITY_VALKEY_CALL_TIMEOUT` in `.env`. See ["Configuration"](configuration.md).
+3. Run `docker compose pull` and `docker compose up -d`. If you use the web form, use the same two `-f` options as before (see ["Web form in the helpdesk"](helpdesk.md#web-form-in-the-helpdesk)).
+4. If identity does not become healthy, read `docker compose logs identity`. A value out of the range gives the error `IDENTITY_VALKEY_CALL_TIMEOUT must be from 500ms to 8s`.
+
+### Roll back to v0.23.x
+
+1. Get the files of the release `v0.23.x`. Run `docker compose pull` and `docker compose up -d`. The files set the identity image `0.14.0`.
+2. The `compose.yaml` of `v0.23.x` does not pass `IDENTITY_VALKEY_CALL_TIMEOUT`, and identity `0.14.0` uses the fixed limit of 2 seconds. The variable can stay in `.env`. It has no effect. After the roll back, the 503 of a slow disk can occur again.
 
 ## Upgrade from v0.22.x to v0.23.0
 

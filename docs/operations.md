@@ -36,7 +36,7 @@ A container restart loses no data, because the data is in the page cache of the 
 
 ### Troubleshooting: identity gives 503 with `identity.rate_limit.unavailable`
 
-Identity gives each Valkey call a limit of 2 seconds. The bucket `oauth_public` fails closed. If the main thread of Valkey stops for more than 2 seconds, `GET /oauth/authorize` gives 503 "Service not available". The identity log has `identity.rate_limit.unavailable` and `count request: context deadline exceeded`. The usual cause is a busy disk. The AOF `write()` blocks the main thread of Valkey. Do these steps:
+Identity gives each Valkey call a limit. The default is 5 seconds. The variable `IDENTITY_VALKEY_CALL_TIMEOUT` sets it, from `500ms` to `8s`. The bucket `oauth_public` fails closed. If the main thread of Valkey stops for longer than the limit, `GET /oauth/authorize` gives 503 "Service not available". The identity log has `identity.rate_limit.unavailable` and `count request: context deadline exceeded`. The usual cause is a busy disk. The AOF `write()` blocks the main thread of Valkey. Do these steps:
 
 1. Read the latency events. Use the admin password:
 
@@ -45,12 +45,12 @@ Identity gives each Valkey call a limit of 2 seconds. The bucket `oauth_public` 
    docker compose exec -e REDISCLI_AUTH="$VALKEY_ADMIN_PASSWORD" valkey valkey-cli LATENCY DOCTOR
    ```
 
-   An event `aof-write` or `aof-fsync-always` of 2000 ms or more is the cause.
+   An event `aof-write` or `aof-fsync-always` of 5000 ms or more (or more than the value of `IDENTITY_VALKEY_CALL_TIMEOUT`) is the cause.
 2. Look for the text "Asynchronous AOF fsync is taking too long" in `docker compose logs valkey`. The text shows that the disk is busy.
 3. If the disk is slow or busy, move the Docker data directory to a faster disk. Do not run other jobs with heavy disk writes on the same disk.
-4. Do not increase the limit of identity at this time. A longer limit hides the stall and keeps the page waiting.
+4. If the disk cannot change and the stalls are rare, increase `IDENTITY_VALKEY_CALL_TIMEOUT` in `.env` to a maximum of `8s`. Then run `docker compose up -d identity`. A longer limit keeps the page waiting during a Valkey outage. One request can make more than one sequential Valkey call, so a request can wait for a multiple of the limit. A value of `4s` or less keeps each public route of identity below the write limit of 30 seconds. The default `5s` is not below this limit. `POST /login` can make up to 6 sequential Valkey calls, so during a Valkey stall one request can wait 30 seconds. Then the client can get a cut connection in place of a 503, and the request holds a connection slot 2.5 times longer than with identity `0.14.0`. If you use the default or a longer value, set the read timeout of your reverse proxy above 30 seconds, and limit the concurrent connections to identity in the proxy. See the [security docs of identity](https://github.com/techorionai/constellation-identity/blob/v0.15.0/docs/security.md#troubleshooting-503-with-identityrate_limitunavailable) for the number of calls and the routes. If identity does not become healthy after the change, read `docker compose logs identity` for the range error.
 
-Known limit on a slow or busy disk: the Valkey settings of this repository reduce the stalls, but they do not stop all of them. On a slow or busy disk, for example Docker Desktop on Windows, a Valkey write can stall for more than the identity Valkey call limit of 2000 ms. Then a rare 503 at `/oauth/authorize` is possible. On a Linux host with a normal disk, the 503 does not occur. Use a faster disk, or a separate disk, for the `valkey-data` volume. Roadmap item R44 is the follow-up. R44 makes the Valkey call limit of identity longer and configurable with an environment variable.
+Known limit on a slow or busy disk: the Valkey settings of this repository reduce the stalls, but they do not stop all of them. On a slow or busy disk, for example Docker Desktop on Windows, a Valkey write can stall for longer than the Valkey call limit of identity. Then a rare 503 at `/oauth/authorize` is possible. On a Linux host with a normal disk, the 503 does not occur. Use a faster disk, or a separate disk, for the `valkey-data` volume.
 
 Sizing rules for `VALKEY_MAXMEMORY`:
 

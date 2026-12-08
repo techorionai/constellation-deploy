@@ -59,7 +59,8 @@ services:
       - /data/acl/users.acl
       # AOF is the only persistence method. The RDB save points add a second
       # writer on the same disk. The AOF does not call fsync during a rewrite.
-      # A busy disk can stall the main thread of Valkey for more than 2 seconds,
+      # A busy disk can stall the main thread of Valkey for more than the Valkey
+      # call limit of identity (5 seconds by default, IDENTITY_VALKEY_CALL_TIMEOUT),
       # and identity then gives 503. The latency monitor records each stall of
       # 100 ms or more. Read it with LATENCY LATEST.
       - --save
@@ -241,7 +242,7 @@ services:
 
   identity:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-identity:0.14.0
+    image: ghcr.io/techorionai/constellation-identity:0.15.0
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -262,6 +263,8 @@ services:
       IDENTITY_VALKEY__USERNAME: identity
       IDENTITY_VALKEY__PASSWORD: ${IDENTITY_VALKEY_PASSWORD:?Set IDENTITY_VALKEY_PASSWORD in the env file}
       IDENTITY_VALKEY__KEY_PREFIX: identity
+      # The time limit of one Valkey call of identity. From 500ms to 8s. See docs/configuration.md.
+      IDENTITY_VALKEY_CALL_TIMEOUT: ${IDENTITY_VALKEY_CALL_TIMEOUT:-5s}
       # CIDR list of the reverse proxies in front of identity. Empty means no proxy.
       IDENTITY_HTTP__TRUSTED_PROXIES: ${IDENTITY_TRUSTED_PROXIES:-}
       # Upstream login. Empty client IDs turn the providers off. The client secrets are in the

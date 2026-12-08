@@ -7,7 +7,8 @@
 # runs the check on the copy. The case passes if:
 #   - the first line of expect.txt is "PASS", the exit code is 0, and the output has each other line of
 #     expect.txt, or
-#   - the exit code is 1 and the output has each line of expect.txt.
+#   - the exit code is 1 and the output has each line of expect.txt. A line of expect.txt that starts
+#     with "NOT: " is different. The output must not have the text after "NOT: ".
 #
 # The case "script-crlf" has no shell file in Git. The script writes one with CRLF line
 # endings into the temporary copy. A CRLF shell file in Git would stop the shell lint.
@@ -48,10 +49,16 @@ for case_dir in "$cases_dir"/*/; do
       failed=1
     fi
   else
-    if [ "$code" -eq 1 ] && printf '%s\n' "$output" | grep -qF -f "$case_dir/expect.txt"; then
+    grep -v '^NOT: ' "$case_dir/expect.txt" > "$tmp/.expect-present" || true
+    grep '^NOT: ' "$case_dir/expect.txt" | sed 's/^NOT: //' > "$tmp/.expect-absent" || true
+    absent_ok=1
+    if [ -s "$tmp/.expect-absent" ] && printf '%s\n' "$output" | grep -qF -f "$tmp/.expect-absent"; then
+      absent_ok=0
+    fi
+    if [ "$code" -eq 1 ] && [ "$absent_ok" -eq 1 ] && printf '%s\n' "$output" | grep -qF -f "$tmp/.expect-present"; then
       echo "ok: $name"
     else
-      echo "FAIL: $name: expected exit code 1 and the text of expect.txt, got $code"
+      echo "FAIL: $name: expected exit code 1, the text of expect.txt, and none of the NOT: text, got $code"
       echo "$output"
       failed=1
     fi
@@ -255,6 +262,24 @@ for pair in 'HELPDESK_INBOUND__MAX_NEW_TICKETS_PER_SENDER_PER_HOUR: ""' 'HELPDES
 done
 if [ "$c6_ok" -eq 1 ]; then
   echo "ok: 025-C6: the inbound limits map to config names"
+else
+  failed=1
+fi
+rm -rf "$tmp"
+tmp=""
+
+# Plan 041 U1 and U2: IDENTITY_VALKEY_CALL_TIMEOUT. Not set: the default 5s. Set: the value.
+tmp="$(mktemp -d)"
+cp "$repo_root/tests/smoke.env" "$tmp/env"
+u41_ok=1
+printf '%s
+' "$(email_config "$tmp/env")" | grep -qF 'IDENTITY_VALKEY_CALL_TIMEOUT: 5s' || { echo "FAIL: 041-U1: identity has no IDENTITY_VALKEY_CALL_TIMEOUT: 5s with the variable not set"; u41_ok=0; }
+printf 'IDENTITY_VALKEY_CALL_TIMEOUT=7s
+' >> "$tmp/env"
+printf '%s
+' "$(email_config "$tmp/env")" | grep -qF 'IDENTITY_VALKEY_CALL_TIMEOUT: 7s' || { echo "FAIL: 041-U2: identity has no IDENTITY_VALKEY_CALL_TIMEOUT: 7s with the variable set"; u41_ok=0; }
+if [ "$u41_ok" -eq 1 ]; then
+  echo "ok: 041-U1, 041-U2: the identity Valkey call limit has the default 5s and takes the value of the env file"
 else
   failed=1
 fi
