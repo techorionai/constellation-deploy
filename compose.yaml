@@ -431,7 +431,7 @@ services:
 
   helpdesk:
     <<: *hardened
-    image: ghcr.io/techorionai/constellation-helpdesk:0.17.1
+    image: ghcr.io/techorionai/constellation-helpdesk:0.19.0
     restart: unless-stopped
     read_only: true
     depends_on:
@@ -497,6 +497,8 @@ services:
       # SLA worker settings. Empty means the image default (30s and 100). See docs/helpdesk.md, section "Helpdesk service".
       HELPDESK_SLA__POLL_INTERVAL: ${HELPDESK_SLA_POLL_INTERVAL:-}
       HELPDESK_SLA__BATCH_SIZE: ${HELPDESK_SLA_BATCH_SIZE:-}
+      # Organization name on the public web form page. Empty means HELPDESK_EMAIL_FROM_NAME. See docs/helpdesk.md, "Web form in the helpdesk".
+      HELPDESK_WEBFORM__ORG_NAME: ${HELPDESK_WEBFORM_ORG_NAME:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     secrets:
       - helpdesk_client_key

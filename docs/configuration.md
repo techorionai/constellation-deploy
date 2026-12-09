@@ -48,6 +48,7 @@ All settings are in `.env`. Compose reads `.env` in the project folder. The vari
 | `HELPDESK_CLIENT_KEY_FILE`, `HELPDESK_CLIENT_KEY_ID` | none | Path of the client key file of the helpdesk on the host, and the ID of the key. The ID is not a secret. |
 | `HELPDESK_BIND`, `HELPDESK_PORT` | `127.0.0.1`, `8081` | Host IP and host port of the helpdesk. Keep the bind on loopback unless a TLS reverse proxy runs on the same host. |
 | `HELPDESK_EMAIL_FROM`, `HELPDESK_EMAIL_FROM_NAME` | `support@example.com`, `Support` | The sender address and the display name of the helpdesk replies. An email admin must make a sender rule for the address. See ["Email replies"](helpdesk.md#email-replies). |
+| `HELPDESK_WEBFORM_ORG_NAME` | empty | The organization name that the web form page shows above the title. An empty value gives the value of `HELPDESK_EMAIL_FROM_NAME`. The range is 1 to 100 characters. See ["Web form in the helpdesk"](helpdesk.md#web-form-in-the-helpdesk). |
 | `HELPDESK_INBOUND_ADDRESSES` | empty | The support addresses for inbound email, a comma list. An empty value turns the inbound path off. See ["Inbound email in the helpdesk"](helpdesk.md#inbound-email-in-the-helpdesk). |
 | `HELPDESK_INBOUND_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR`, `HELPDESK_INBOUND_MAX_NEW_UNVERIFIED_TICKETS_PER_HOUR` | empty | Limits of new tickets from inbound email. An empty value gives the image default (20 and 200). The ranges are 1 to 1000 and 1 to 100000. |
 | `HELPDESK_TRUSTED_PROXIES` | empty | CIDR list of the reverse proxies in front of the helpdesk. Set it when you use a proxy (see ["Helpdesk service"](helpdesk.md#helpdesk-service)). |
@@ -172,6 +173,7 @@ A variable can be a part of a longer value. For a `_URLENCODED` password, the ro
 | `HELPDESK_WEBFORM_CHALLENGE_TTL` | `HELPDESK_WEBFORM__CHALLENGE_TTL` | `helpdesk` |
 | `HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_HOUR` | `HELPDESK_WEBFORM__MAX_NEW_TICKETS_PER_HOUR` | `helpdesk` |
 | `HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR` | `HELPDESK_WEBFORM__MAX_NEW_TICKETS_PER_SENDER_PER_HOUR` | `helpdesk` |
+| `HELPDESK_WEBFORM_ORG_NAME` | `HELPDESK_WEBFORM__ORG_NAME` | `helpdesk` |
 | `HELPDESK_WEBFORM_SUBMIT_IP_LIMIT_PER_HOUR` | `HELPDESK_WEBFORM__SUBMIT_IP_LIMIT_PER_HOUR` | `helpdesk` |
 | `IDENTITY_ISSUER` | `HELPDESK_AUTH__INTROSPECT__ISSUER` | `helpdesk` |
 | `IDENTITY_ISSUER` | `HELPDESK_AUTH__ISSUER` | `helpdesk` |
