@@ -120,7 +120,7 @@ The override file sets `HELPDESK_WEBFORM__ENABLED` to `true` and `HELPDESK_WEBFO
 | `HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_SENDER_PER_HOUR` | `5` | `1` to `1000` |
 | `HELPDESK_WEBFORM_MAX_NEW_TICKETS_PER_HOUR` | `200` | `1` to `100000` |
 
-- `HELPDESK_WEBFORM_ORG_NAME` is the organization name that the page `/support` shows above the title. It has 1 to 100 characters and no control character. It is in `compose.yaml`, not in the override file. If it is empty, the page shows the value of `HELPDESK_EMAIL_FROM_NAME`, and the default of that value is "Support". Set it to your organization name.
+- `HELPDESK_WEBFORM_ORG_NAME` is the organization name that the page `/support` shows above the title. It has 1 to 100 characters and no control character. It is in `compose.yaml`, not in the override file. If it is empty, the page shows the value of `HELPDESK_EMAIL_FROM_NAME`. Set it to your organization name.
 - The hosted form is at `<HELPDESK_PUBLIC_BASE_URL>/support`. The 2 public operations are `POST /v1/public/web-form/challenges` and `POST /v1/public/web-form/submissions`. They need no token. With the web form off, they give 404.
 - The page `/support` needs a secure context, because it uses `crypto.subtle`. `HELPDESK_PUBLIC_BASE_URL` must start with `https://`, or it must be a loopback address for a local install. On plain HTTP to another host, the page shows the text of 503.
 - The TLS reverse proxy must set `X-Forwarded-For`. Set `HELPDESK_TRUSTED_PROXIES` to the addresses of the proxies. Without it, all visitors share the IP limits of the proxy address, and the global limit still applies.
